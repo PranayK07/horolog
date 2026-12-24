@@ -23,7 +23,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from horolog import oauth
+from horolog import oauth, security
 from horolog.api import _push_calendar, app
 from horolog.db import BusyRow, OAuthTokenRow, SyncedBlockRow, init_db, session
 from horolog.integrations import clickup, github, jira, notion, todoist
@@ -36,7 +36,12 @@ from horolog.settings import settings
 async def client() -> AsyncIterator[AsyncClient]:
     await init_db()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as http:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        auth=("owner", "fixture-only"),
+        headers={"Origin": "http://localhost:3000"},
+    ) as http:
         for item in (await http.get("/api/intents")).json():
             await http.delete(f"/api/intents/{item['id']}")
         await http.put("/api/busy", json=[])
@@ -111,20 +116,20 @@ def with_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_state_is_valid_exactly_once() -> None:
-    token = oauth.new_state()
-    assert oauth.consume_state(token) is True
-    assert oauth.consume_state(token) is False, "a replayed state must not validate twice"
+    token = oauth.new_state("github")
+    assert oauth.consume_state(token, "github") is True
+    assert oauth.consume_state(token, "github") is False, "a replayed state must not validate twice"
 
 
 def test_an_unknown_state_is_rejected() -> None:
-    assert oauth.consume_state("never-issued") is False
+    assert oauth.consume_state("never-issued", "github") is False
 
 
 def test_an_expired_state_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    token = oauth.new_state()
+    token = oauth.new_state("github")
     real_monotonic = time.monotonic
     monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() + oauth._STATE_TTL_S + 1)
-    assert oauth.consume_state(token) is False
+    assert oauth.consume_state(token, "github") is False
 
 
 # --------------------------------------------------------------- auth routes
@@ -152,7 +157,9 @@ async def test_configured_provider_redirects_to_the_real_consent_screen(
     assert query["client_id"] == ["linear-id"]
     assert query["redirect_uri"] == [f"{settings().public_api_url}/api/auth/callback/linear"]
     state = query["state"][0]
-    assert oauth.consume_state(state), "the state in the redirect must be one the server issued"
+    assert oauth.consume_state(state, "linear"), (
+        "the state in the redirect must be one the server issued"
+    )
 
 
 @pytest.mark.asyncio
@@ -176,10 +183,10 @@ async def test_successful_callback_stores_the_token_server_side_only(
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "github.com"
-        return httpx.Response(200, json={"access_token": "gho_realtoken", "scope": "repo"})
+        return httpx.Response(200, json={"access_token": "gho_realtoken", "scope": ""})
 
     mock_http(handler)
-    state = oauth.new_state()
+    state = oauth.new_state("github")
     response = await client.get(
         f"/api/auth/callback/github?code=abc123&state={state}", follow_redirects=False
     )
@@ -200,7 +207,7 @@ async def test_provider_rejection_surfaces_as_an_error_redirect(
         return httpx.Response(400, json={"error": "bad_verification_code"})
 
     mock_http(handler)
-    state = oauth.new_state()
+    state = oauth.new_state("todoist")
     response = await client.get(
         f"/api/auth/callback/todoist?code=bad&state={state}", follow_redirects=False
     )
@@ -280,7 +287,8 @@ async def test_refresh_keeps_the_old_refresh_token_when_none_is_reissued(
     mock_http(handler)
     await oauth.valid_access_token(db, settings(), "google")
     row = await db.get(OAuthTokenRow, "google")
-    assert row is not None and row.refresh_token == "keep-me"
+    assert row is not None and row.refresh_token and row.refresh_token != "keep-me"
+    assert security.unseal("google", "refresh", row.refresh_token) == "keep-me"
 
 
 @pytest.mark.asyncio
@@ -1259,3 +1267,26 @@ async def test_calendar_push_unknown_provider_is_rejected(
     monkeypatch.setattr(settings(), "calendar_writeback_enabled", True)
     response = await client.post("/api/calendar/push", json={"provider": "notacalendar"})
     assert response.status_code == 404
+
+
+def test_scope_minimization() -> None:
+    cfg = settings().model_copy(update={"calendar_writeback_enabled": False})
+    assert oauth.requested_scope(cfg, "google").endswith("/calendar.readonly")
+    assert oauth.requested_scope(cfg, "outlook").endswith("/Calendars.Read")
+    assert oauth.requested_scope(cfg, "github") == ""
+    cfg.calendar_writeback_enabled = True
+    assert oauth.requested_scope(cfg, "google").endswith("/calendar.app.created")
+    assert oauth.requested_scope(cfg, "outlook").endswith("/Calendars.ReadWrite")
+
+
+def test_state_is_bound_to_provider() -> None:
+    state = oauth.new_state("google")
+    assert not oauth.consume_state(state, "outlook")
+    assert not oauth.consume_state(state, "google")
+
+
+@pytest.mark.asyncio
+async def test_old_github_grants_are_rejected(mock_http: Callable[..., None]) -> None:
+    mock_http(lambda _: httpx.Response(200, json={"access_token": "fixture", "scope": "repo"}))
+    with pytest.raises(oauth.OAuthError, match="Revoke"):
+        await oauth.exchange_code(settings(), "github", "test")

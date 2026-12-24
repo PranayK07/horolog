@@ -28,7 +28,12 @@ from horolog.db import BusyRow, init_db, session
 async def client() -> AsyncIterator[AsyncClient]:
     await init_db()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as http:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        auth=("owner", "fixture-only"),
+        headers={"Origin": "http://localhost:3000"},
+    ) as http:
         for path in ("/api/intents",):
             for item in (await http.get(path)).json():
                 await http.delete(f"/api/intents/{item['id']}")
