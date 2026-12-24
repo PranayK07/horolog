@@ -11,7 +11,7 @@ const config = {
 
   // Opening the dev server from another device on the LAN otherwise warns on
   // every asset request.
-  allowedDevOrigins: ["localhost", "127.0.0.1", "10.0.0.0/8", "192.168.0.0/16"],
+  allowedDevOrigins: ["localhost", "127.0.0.1"],
 
   // Proxy the API through this origin so the browser only ever talks to one
   // host: no CORS, and SSE needs no preflight.
