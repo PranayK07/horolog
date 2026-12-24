@@ -4,7 +4,7 @@ Use a new checkout and a fresh database. This is a single-owner service. The who
 
 ## Before first use
 
-1. Check that CI passed for the exact revision you intend to run. Forks may need Actions enabled. Review dependency alerts and build logs before adding secrets.
+1. Check that CI passed for the exact revision you intend to run. Review dependency alerts and build logs before adding secrets.
 2. Use a trusted Linux host with Docker Engine, the Compose v2 plugin, Python 3 and enough memory and storage for the local model. Keep the checkout in a directory only the server owner can access. Anyone with Docker administration access can read mounted secrets.
 3. Run these commands from the repository root on the server.
 
@@ -42,7 +42,7 @@ Write-back requires HOROLOG_CALENDAR_WRITEBACK_ENABLED=true and new consent. Out
 
 ## Upgrades and recovery
 
-The Compose project name is horolog-home, isolating its volumes from upstream. Existing upstream credentials are plaintext. For migration, back up the original instance first, disconnect and revoke all existing grants there, and reconnect on the new instance. Never point this fork at a legacy token database. The API stops at startup if a token cannot be decrypted. Losing the key requires reauthorization. Tasks and event metadata are still readable in the database. Use encrypted disks and encrypted backups.
+The Compose project name is horolog-home, isolating its volumes from upstream. Existing upstream credentials are plaintext. For migration, back up the original instance first, disconnect and revoke all existing grants there, and reconnect on the new instance. Never point this deployment at a legacy token database. The API stops at startup if a token cannot be decrypted. Losing the key requires reauthorization. Tasks and event metadata are still readable in the database. Use encrypted disks and encrypted backups.
 
 For PostgreSQL backups, install age and store the private identity separately. Use `bash scripts/backup-home.sh age1YOUR_PUBLIC_RECIPIENT /private/backups/calendar.dump.age`. Only encrypted bytes reach the output file. Test recovery against a new empty database before relying on any backup. See [backup and restore](BACKUP.md).
 
