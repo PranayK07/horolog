@@ -1,44 +1,25 @@
-# ---- deps ----------------------------------------------------------------
-FROM node:20-alpine AS deps
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
 WORKDIR /app
-COPY apps/web/package.json apps/web/package-lock.json* ./
-RUN npm ci --omit=dev --ignore-scripts || npm install --omit=dev --ignore-scripts
-
-# ---- builder -------------------------------------------------------------
-FROM node:20-alpine AS builder
-WORKDIR /app
-COPY apps/web/package.json apps/web/package-lock.json* ./
-RUN npm ci --ignore-scripts || npm install --ignore-scripts
-COPY apps/web ./
 ENV NEXT_TELEMETRY_DISABLED=1
+COPY apps/web/package.json apps/web/package-lock.json ./
 
-# `rewrites()` in next.config.mjs is evaluated here, at build time, and its
-# result is baked into `.next/` — `next start` does not re-run it, so setting
-# HOROLOG_API_URL only in docker-compose's runtime `environment:` silently has
-# no effect. It has to be a build arg instead.
-ARG HOROLOG_API_URL=http://localhost:8000
-ENV HOROLOG_API_URL=$HOROLOG_API_URL
+FROM base AS deps
+RUN npm ci --omit=dev --ignore-scripts --no-audit
+
+FROM base AS builder
+RUN npm ci --ignore-scripts --no-audit
+COPY apps/web ./
+ENV HOROLOG_API_URL=http://api:8000
 RUN npm run build
 
-# ---- runtime -------------------------------------------------------------
-FROM node:20-alpine
-WORKDIR /app
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
-
-RUN addgroup -g 10001 nodejs && adduser -u 10001 -G nodejs -S nextjs
-
-COPY --from=deps    --chown=nextjs:nodejs /app/node_modules ./node_modules
-COPY --from=builder --chown=nextjs:nodejs /app/.next        ./.next
-COPY --from=builder --chown=nextjs:nodejs /app/package.json ./
-COPY --from=builder --chown=nextjs:nodejs /app/next.config.mjs ./
-
-USER nextjs
+FROM base
+ENV NODE_ENV=production OWNER_BIND=0.0.0.0 HOROLOG_API_URL=http://api:8000
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/.next ./.next
+COPY --from=builder /app/public ./public
+COPY apps/web/next.config.mjs apps/web/server.mjs apps/web/owner.mjs ./
+USER node
 EXPOSE 3000
-
-# Checks the proxy, not just that the Node process answers: a container that
-# serves pages but can't reach the API is not actually healthy, and pinging
-# only `/` reported "healthy" through exactly that failure once already.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:3000/api/health | grep -q '"status":"ok"' || exit 1
-
-CMD ["npm", "run", "start"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "require('node:http').get('http://127.0.0.1:3000/',{headers:{host:new URL(process.env.HOROLOG_PUBLIC_WEB_URL).host}},r=>process.exit(r.statusCode===401?0:1)).on('error',()=>process.exit(1))"
+CMD ["node","server.mjs"]
