@@ -1,51 +1,20 @@
-# Backing up and restoring Horolog
+# Backup and restore
 
-The schema is deliberately small — three tables, plus `oauth_tokens` for
-connected accounts (see [ARCHITECTURE.md](ARCHITECTURE.md#database-schema)) —
-so a full backup is one command either way.
+The home stack uses PostgreSQL. Its dump includes personal events and encrypted OAuth tokens. Use an age recipient whose private identity is stored off the server. Set restrictive permissions on the backup directory. Never store the token key in the database backup.
 
-**There is no schema-migration tooling.** `init_db()` only ever creates
-tables that don't exist yet; it never alters an existing one. Back up before
-pulling a new version, and check [CHANGELOG.md](../CHANGELOG.md) first — an
-entry there will say if a schema change needs anything beyond a normal pull.
-
-## SQLite (the default)
-
-The whole database is one file.
-
-**Local development** — it's just `services/api/horolog.db`:
 ```bash
-cp services/api/horolog.db backup-$(date +%F).db
+scripts/backup-home.sh age1YOUR_PUBLIC_RECIPIENT /private/backups/calendar.dump.age
 ```
 
-**Docker** — the file lives inside the `api-data` volume. `.backup` is
-SQLite's own safe-copy command, so this works without stopping the
-container:
+Test restoration in a **separate** fresh checkout with a different Compose project and an empty database. Preserve the matching original token key separately for any eventual use of the restore. Keep the API and sync workers stopped while checking a backup.
+
 ```bash
-docker compose exec api \
-  sqlite3 /app/data/horolog.db ".backup /app/data/backup.db"
-docker compose cp api:/app/data/backup.db ./backup.db
+set -o pipefail
+docker compose -p horolog-restore up -d --wait db
+age -d -i /secure/age-identity /private/backups/calendar.dump.age | \
+  docker compose -p horolog-restore exec -T db pg_restore --exit-on-error \
+    --no-owner --single-transaction -U horolog -d horolog
+docker compose -p horolog-restore exec -T db psql -U horolog -d horolog -c '\dt'
 ```
 
-**Restore** — stop the stack, replace the file, start it again:
-```bash
-docker compose down
-docker compose cp ./backup.db api:/app/data/horolog.db
-docker compose up -d
-```
-
-## Postgres
-
-Matches the user/database names in `docker-compose.yml`.
-
-**Backup:**
-```bash
-docker compose exec db \
-  pg_dump -U horolog horolog > backup.sql
-```
-
-**Restore** (into a fresh, running `db` service):
-```bash
-docker compose exec -T db \
-  psql -U horolog horolog < backup.sql
-```
+For development with SQLite, stop the app and encrypt the database with age before copying it elsewhere. Do not overwrite a working database during restore testing. Follow [the home setup](HOME.md) for credential and upgrade handling.
