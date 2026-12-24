@@ -109,13 +109,8 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:3000"]
 
-    public_api_url: str = "http://localhost:8000"
-    """Where the browser can reach this API directly — not through the Next.js
-    proxy. Only used to build OAuth redirect URLs: the provider's consent
-    screen redirects the browser straight back here, bypassing the frontend
-    entirely, so this has to be a real address rather than an internal Docker
-    hostname. The default matches `docker-compose`'s published port; set it to
-    your real domain for anything beyond one machine."""
+    public_api_url: str = "http://localhost:3000"
+    """Public callback origin. Compose serves both applications on the web port."""
 
     public_web_url: str = "http://localhost:3000"
     """Where the browser reaches the web app, for the same reason: once an

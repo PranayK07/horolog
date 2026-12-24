@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from horolog.db import OAuthTokenRow
+from horolog.security import seal, unseal
 from horolog.settings import Settings
 
 CALENDAR_PROVIDERS = ("google", "outlook")
@@ -44,31 +45,22 @@ _TOKEN_URLS = {
     "github": "https://github.com/login/oauth/access_token",
 }
 
+
 # Requesting a refresh token (`access_type=offline&prompt=consent` for Google,
 # `offline_access` for Microsoft) is what makes the connection outlive the
 # ~1 hour access token. Linear, Todoist and GitHub tokens issued through OAuth
 # do not expire under normal use, so there is nothing to refresh there.
-_SCOPES = {
-    # `calendar.app.created` grants write access only to calendars this
-    # application itself created — never the primary calendar — which is
-    # what makes push write-back (`api.py`'s `_push_calendar`) safe by
-    # construction rather than by convention. Requesting it here even though
-    # write-back defaults to off (`HOROLOG_CALENDAR_WRITEBACK`) means turning
-    # write-back on later never needs a second consent screen.
-    "google": "https://www.googleapis.com/auth/calendar.readonly "
-    "https://www.googleapis.com/auth/calendar.app.created",
-    # Graph has no equivalent "only what we created" scope, so write-back
-    # needs full `Calendars.ReadWrite` — documented plainly in the README
-    # rather than glossed over.
-    "outlook": "offline_access https://graph.microsoft.com/Calendars.ReadWrite",
-    "linear": "read",
-    "todoist": "data:read",
-    "github": "repo",
-}
-"""Changing either calendar scope requires every existing Google/Outlook
-connection to be reconnected — a token issued under the old scope keeps
-working for read sync but is rejected by the write-back endpoints until then.
-See CHANGELOG.md 0.2.0."""
+def requested_scope(cfg: Settings, provider: str) -> str:
+    if provider == "google":
+        read = "https://www.googleapis.com/auth/calendar.readonly"
+        if cfg.calendar_writeback_enabled:
+            return read + " https://www.googleapis.com/auth/calendar.app.created"
+        return read
+    if provider == "outlook":
+        permission = "Calendars.ReadWrite" if cfg.calendar_writeback_enabled else "Calendars.Read"
+        return f"offline_access https://graph.microsoft.com/{permission}"
+    return {"linear": "read", "todoist": "data:read", "github": ""}[provider]
+
 
 REFRESHABLE = {"google", "outlook"}
 
@@ -100,25 +92,25 @@ _STATE_TTL_S = 600
 # worker than the one that issued the state would fail to validate; fine for
 # the one-process deployment this app ships as, move to the database (a row
 # per state, like the token table) if that ever changes.
-_states: dict[str, float] = {}
+_states: dict[str, tuple[str, float]] = {}
 
 
-def new_state() -> str:
+def new_state(provider: str) -> str:
     token = secrets.token_urlsafe(24)
-    _states[token] = time.monotonic() + _STATE_TTL_S
+    _states[token] = (provider, time.monotonic() + _STATE_TTL_S)
     _sweep()
     return token
 
 
-def consume_state(token: str) -> bool:
+def consume_state(token: str, provider: str) -> bool:
     """True once, for a state issued in the last ten minutes. False after."""
-    expiry = _states.pop(token, None)
-    return expiry is not None and expiry >= time.monotonic()
+    entry = _states.pop(token, None)
+    return entry is not None and entry[0] == provider and entry[1] >= time.monotonic()
 
 
 def _sweep() -> None:
     now = time.monotonic()
-    for token in [t for t, expiry in _states.items() if expiry < now]:
+    for token in [t for t, (_, expiry) in _states.items() if expiry < now]:
         del _states[token]
 
 
@@ -133,7 +125,7 @@ def authorize_url(cfg: Settings, provider: str, state: str) -> str:
         "client_id": client_id,
         "redirect_uri": redirect_uri(cfg, provider),
         "response_type": "code",
-        "scope": _SCOPES[provider],
+        "scope": requested_scope(cfg, provider),
         "state": state,
     }
     if provider == "google":
@@ -165,6 +157,8 @@ async def exchange_code(cfg: Settings, provider: str, code: str) -> dict[str, An
 
     if not body.get("access_token"):
         raise OAuthError(body.get("error_description") or body.get("error") or "no token returned")
+    if provider == "github" and body.get("scope") != "":
+        raise OAuthError("Revoke prior GitHub grants and connect with public access only.")
     return dict(body)
 
 
@@ -177,7 +171,7 @@ async def _refresh(cfg: Settings, provider: str, refresh_token: str) -> dict[str
         "grant_type": "refresh_token",
     }
     if provider == "outlook":
-        payload["scope"] = _SCOPES[provider]
+        payload["scope"] = requested_scope(cfg, provider)
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.post(
@@ -197,7 +191,9 @@ async def _refresh(cfg: Settings, provider: str, refresh_token: str) -> dict[str
 # --------------------------------------------------------------------------
 
 
-async def save_token(db: AsyncSession, provider: str, token: dict[str, Any]) -> None:
+async def save_token(
+    db: AsyncSession, provider: str, token: dict[str, Any], *, refreshing: bool = False
+) -> None:
     expires_at = None
     if expires_in := token.get("expires_in"):
         # A slight early margin: a token that expires with 10s left on it and
@@ -208,12 +204,15 @@ async def save_token(db: AsyncSession, provider: str, token: dict[str, Any]) -> 
     if row is None:
         row = OAuthTokenRow(provider=provider, access_token="")
         db.add(row)
-    row.access_token = token["access_token"]
+    row.access_token = seal(provider, "access", token["access_token"])
     # A refresh exchange does not always hand back a new refresh token —
     # Google in particular only does on first consent — so keep the old one
     # rather than overwriting it with nothing.
     if token.get("refresh_token"):
-        row.refresh_token = token["refresh_token"]
+        row.refresh_token = seal(provider, "refresh", token["refresh_token"])
+    elif not refreshing:
+        # Do not retain a previous account's refresh token on a fresh login.
+        row.refresh_token = None
     row.expires_at = expires_at
     await db.commit()
 
@@ -249,9 +248,17 @@ async def valid_access_token(db: AsyncSession, cfg: Settings, provider: str) -> 
     if expires_at is not None and expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     if expires_at is None or datetime.now(UTC) < expires_at:
-        return row.access_token
+        return unseal(provider, "access", row.access_token)
     if provider not in REFRESHABLE or not row.refresh_token:
-        return row.access_token
-    fresh = await _refresh(cfg, provider, row.refresh_token)
-    await save_token(db, provider, fresh)
+        return unseal(provider, "access", row.access_token)
+    fresh = await _refresh(cfg, provider, unseal(provider, "refresh", row.refresh_token))
+    await save_token(db, provider, fresh, refreshing=True)
     return str(fresh["access_token"])
+
+
+async def verify_storage(db: AsyncSession) -> None:
+    """Fail before background sync if the key is wrong or this is a legacy DB."""
+    for row in (await db.execute(select(OAuthTokenRow))).scalars():
+        unseal(row.provider, "access", row.access_token)
+        if row.refresh_token:
+            unseal(row.provider, "refresh", row.refresh_token)

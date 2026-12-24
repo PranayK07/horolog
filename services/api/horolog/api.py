@@ -28,7 +28,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
-from horolog import oauth
+from horolog import oauth, security
 from horolog.analytics import Analytics, analyse
 from horolog.capture import capture, to_payload
 from horolog.db import (
@@ -287,7 +287,11 @@ bus = Broadcast()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    security.verifier()
+    security.cipher()
     await init_db()
+    async for db in session():
+        await oauth.verify_storage(db)
     sync_task = asyncio.create_task(_sync_loop())
     try:
         yield
@@ -304,6 +308,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(security.OwnerAuth, origin=settings().public_web_url)
 
 
 @app.get("/api/health")
@@ -313,8 +318,8 @@ async def health(db: AsyncSession = Depends(session)) -> dict[str, str]:
     # to see that, not a static 200 that's identical whether Postgres is up.
     try:
         await db.execute(select(1))
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"database unreachable: {exc}") from exc
+    except Exception:
+        raise HTTPException(status_code=503, detail="database unavailable") from None
     return {"status": "ok"}
 
 
@@ -901,7 +906,7 @@ async def auth_redirect(provider: str) -> RedirectResponse:
         return _connect_redirect(
             cfg.public_web_url, status="credentials_missing", provider=provider
         )
-    state = oauth.new_state()
+    state = oauth.new_state(provider)
     return RedirectResponse(url=oauth.authorize_url(cfg, provider, state))
 
 
@@ -919,7 +924,7 @@ async def auth_callback(
         raise HTTPException(status_code=404, detail=f"unknown provider {provider!r}")
     if error:
         return _connect_redirect(web, status="error", error=error)
-    if not code or not state or not oauth.consume_state(state):
+    if not code or not state or not oauth.consume_state(state, provider):
         # A missing or already-used state is what a replayed or forged
         # callback looks like — reject it rather than trust a bare code.
         return _connect_redirect(

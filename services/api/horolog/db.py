@@ -120,7 +120,7 @@ class SyncedBlockRow(Base):
 
 @lru_cache(maxsize=1)
 def _engine() -> AsyncEngine:
-    return create_async_engine(settings().database_url, future=True)
+    return create_async_engine(settings().database_url, hide_parameters=True, future=True)
 
 
 @lru_cache(maxsize=1)
