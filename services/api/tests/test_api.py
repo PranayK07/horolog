@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import typing
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -310,12 +311,10 @@ async def test_capture_when_the_model_returns_an_unexpected_shape_returns_503_no
 
 @pytest.mark.asyncio
 async def test_capture_with_anthropic_selected_but_sdk_missing_returns_503_not_500(
-    client: AsyncClient,
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`anthropic` is an optional extra, not in the documented dev install
-    (`.[dev]`) — only the Docker image has it. Picking "Anthropic" in the UI
-    without it installed must surface the friendly install message, not a
-    bare 500. No mocking needed: the package genuinely isn't in this venv."""
+    """Simulate a minimal install even when CI includes the optional SDK."""
+    monkeypatch.setitem(sys.modules, "anthropic", None)
     response = await client.post(
         "/api/capture",
         json={"text": "gym 3x a week", "provider": "anthropic", "model": "claude-opus-5"},
