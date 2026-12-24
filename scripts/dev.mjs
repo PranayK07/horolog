@@ -66,15 +66,15 @@ const apiEnv = publicRuntimeEnv(process.env, apiPort, webPort);
 console.log(`\n  Horolog\n  api  http://localhost:${apiPort}\n  web  http://localhost:${webPort}\n`);
 
 const children = [
-  spawn(venv, ["-m", "uvicorn", "horolog.api:app", "--reload", "--port", String(apiPort)], {
+  spawn(venv, ["-m", "uvicorn", "horolog.api:app", "--reload", "--no-access-log", "--port", String(apiPort)], {
     cwd: api,
     stdio: "inherit",
     env: { ...apiEnv, PYTHONUNBUFFERED: "1" },
   }),
-  spawn("npx", ["next", "dev", "-p", String(webPort)], {
+  spawn(process.execPath, ["server.mjs", "--dev"], {
     cwd: web,
     stdio: "inherit",
-    env: { ...process.env, HOROLOG_API_URL: `http://localhost:${apiPort}` },
+    env: { ...apiEnv, PORT: String(webPort), HOROLOG_API_URL: `http://127.0.0.1:${apiPort}` },
   }),
 ];
 

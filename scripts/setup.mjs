@@ -7,7 +7,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,17 +39,16 @@ if (existsSync(path.join(api, ".venv"))) {
   console.log("  api: creating virtualenv");
   run("uv", ["venv", "--python", "3.12"], api);
 }
-run("uv", ["pip", "install", "-e", ".[dev]"], api);
+run("uv", ["sync", "--locked", "--extra", "dev"], api);
 
 console.log("  web: installing dependencies");
-run("npm", ["install"], web);
+run("npm", ["ci", "--ignore-scripts"], web);
 
 const envFile = path.join(root, ".env");
 if (existsSync(envFile)) {
   console.log("  .env already exists, leaving it alone");
 } else {
-  console.log("  copying .env.example -> .env");
-  copyFileSync(path.join(root, ".env.example"), envFile);
+  run("python3", ["scripts/init-home.py"], root);
 }
 
 console.log("\n  Done. Run `npm run dev` to start Horolog.\n");
