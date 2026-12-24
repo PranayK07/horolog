@@ -1,39 +1,7 @@
-# Security Policy
+# Security policy for the home deployment
 
-## Supported Versions
+This fork is for one trusted owner. Follow [the home setup](docs/HOME.md). Keep ports private. Use an SSH tunnel or a private TLS proxy and the generated owner password. The app requires authentication on all web routes and on the API except its internal health check. Browser writes require a matching origin. The server cannot distinguish different people using the same password.
 
-Only the latest version on the `main` branch of Horolog receives security updates.
+OAuth token encryption protects stored access and refresh tokens in a database-only disclosure. It does not protect against compromise of the API process or Docker host. Use encrypted disks and encrypted backups for calendar content. Never expose a development server or share a subscription link with credentials embedded in it.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| `0.1.x` | :white_check_mark: |
-| `< 0.1` | :x:                |
-
----
-
-## Reporting a Vulnerability
-
-We take the security of Horolog seriously. Because Horolog interacts with personal calendar feeds and local/remote LLM endpoints, prompt injection and calendar data boundary protection are key concerns.
-
-If you discover a security vulnerability in Horolog, please report it responsibly:
-
-1. **Do not create a public GitHub issue** for security vulnerabilities.
-2. Email your report to the maintainers or report via GitHub Security Advisories.
-3. Include detailed steps to reproduce the issue, proof-of-concept code, and the potential impact of the vulnerability.
-
-We will acknowledge receipt of your report within 48 hours and provide status updates as we work on a resolution.
-
----
-
-## Threat Model & Security Considerations
-
-### 1. Single-User Self-Hosting & Authentication
-- Horolog is designed by default as an unauthenticated single-user service intended to run on `localhost` or within an isolated private network / container stack.
-- **For remote or team access**: Always place Horolog behind an authenticating reverse proxy (e.g. Tailscale Auth, Cloudflare Access, OAuth2-Proxy, Authelia, or Nginx with HTTP basic/OIDC auth). Do not expose port `8000` or `3000` directly to the public Internet without an identity provider.
-
-### 2. LLM Boundary & Calendar Write Protection
-- The natural language capture feature uses grammar-constrained decoding to parse user text into candidate `IntentDraft` models.
-- The LLM has **no write access** to calendar stores, CalDAV servers, or database rows directly. All outputs pass through strict Pydantic model validation and the deterministic placement engine before creating scheduled blocks.
-
-### 3. ICS / CalDAV Credentials
-- CalDAV passwords and ICS subscription URLs are stored in local database instances. Ensure your database storage directory (`./data/` or SQLite file) has restricted filesystem permissions (`0600` / `0700`).
+Review security updates weekly. Pinned images require manual review when updates arrive. Keep secrets and real calendar data out of tests, logs and bug reports. Report issues privately to the fork owner. Use upstream's private reporting channel for issues in the original project.

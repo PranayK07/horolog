@@ -25,3 +25,11 @@ shot.mjs
 .ruff_cache/
 .nerd
 CLAUDE.md
+.secrets/
+.env.*
+!.env.example
+*.sql
+*.dump
+*.age
+*.db-*
+*.sqlite*

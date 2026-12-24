@@ -3,7 +3,7 @@
 [![AGPL-3.0 License](https://img.shields.io/badge/License-AGPL_3.0-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg?logo=python&logoColor=white)](services/api/pyproject.toml)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-000000.svg?logo=next.js&logoColor=white)](apps/web/package.json)
-[![CI Status](https://img.shields.io/github/actions/workflow/status/ujjwalredd/horolog/ci.yml?branch=main&label=CI)](.github/workflows/ci.yml)
+[![CI Status](https://img.shields.io/github/actions/workflow/status/PranayK07/horolog/ci.yml?branch=main&label=CI)](.github/workflows/ci.yml)
 [![Changelog](https://img.shields.io/badge/Changelog-0.2.0-lightgrey.svg)](CHANGELOG.md)
 
 ![Horolog Interface Banner](docs/hero.png)
@@ -19,17 +19,9 @@ Dropbox in 2024). At the time of writing no open-source equivalent existed:
 Cal.com covers booking links, but the auto-scheduling half - focus time, habits,
 priority preemption, automatic rescheduling - had not been built in the open.
 
-```bash
-git clone https://github.com/ujjwalredd/horolog.git && cd horolog
-cp .env.example .env
-docker compose up
-# first boot pulls a small local model, a few minutes on a fresh machine
-# → http://localhost:3000
-```
+## Private home fork
 
-No account. No telemetry. Nothing leaves the machine.
-
----
+Read [the deployment guide](docs/HOME.md) before adding accounts. This build requires one generated owner login and serves the web app only on loopback. The API and database stay inside Docker. Calendar access starts read-only.
 
 ## Why this exists
 
@@ -79,11 +71,7 @@ Three more, built on the same engine:
 | **Zoom links** | Set `HOROLOG_ZOOM_*` and every Smart Meeting gets a real Zoom link automatically — a "no fixed time" meeting, so it stays correct no matter how the solver moves the block later. Off by default; never blocks scheduling if Zoom is unreachable. |
 | **Calendar write-back** | Push scheduled blocks onto a dedicated "Horolog" calendar on a connected Google or Outlook account, as real events colleagues can see and can't double-book — never your primary calendar, so it can never be read back as busy time Horolog then schedules around. Off by default (`HOROLOG_CALENDAR_WRITEBACK_ENABLED`); Outlook needs the broader `Calendars.ReadWrite` scope since Graph has no "only what this app created" equivalent to Google's. |
 
-> **Booking links have no authentication.** `/book/<name>` is a display label,
-> not an identity — this is a single-user, self-hosted app. Put the route behind
-> your reverse proxy before exposing it to the internet.
-
----
+> Booking links and ICS feeds require the owner login. Keep them private.
 
 ## Screens
 
@@ -163,38 +151,7 @@ Anthropic needs the optional extra: `pip install 'horolog[anthropic]'`
 
 ## Local development
 
-**Requirements:** Python 3.12+, Node 20+. No database server needed - SQLite by
-default.
-
-```bash
-# once
-cd services/api && uv venv --python 3.12 && uv pip install -e ".[dev]" && cd -
-cd apps/web && npm install && cd -
-
-# every time - starts the API and the web app together
-npm run dev
-```
-
-```
-  api: 8000 is in use, using 8001
-  Horolog
-  api  http://localhost:8001
-  web  http://localhost:3000
-```
-
-`npm run dev` picks free ports rather than assuming 8000/3000, wires the web
-app's proxy to whichever port the API got, clears any `.next` left behind by a
-production build, and shuts both halves down together. Running the two by hand
-works too (`npm run dev:api`, `npm run dev:web`) - just don't start two
-`next dev` processes against the same checkout, because they share `.next` and
-overwrite each other's chunks.
-
-The API loads the repository-root `.env` created by the quickstart. The launcher
-also keeps OAuth callback URLs on the actual ports it selected, so Google and
-Microsoft callbacks continue to work when 8000 or 3000 was already occupied.
-
-The web app proxies `/api/*` to the API, so the browser sees one origin and
-there is no CORS to configure. Override with `HOROLOG_API_URL`.
+Use Python 3.12, uv and Node.js 24. In a clean checkout run `npm run setup` followed by `npm run dev`. View the owner login privately in `.secrets/login`. The development API uses SQLite. Use Compose for the home server.
 
 ### Tests and checks
 
@@ -238,33 +195,7 @@ at UTC on a machine that isn't, a 9-to-5 goal silently lands at 5am.
 
 ## Deployment
 
-```bash
-docker compose up -d
-```
-
-Brings up the API, the web app, Postgres, and Ollama with a small model pulled
-on first boot — the API waits for that pull to finish before it starts, so the
-first `up` takes a few minutes on a fresh machine; that's the model download,
-not a hang. For SQLite instead of Postgres: delete the `db` service, delete
-`db:` from `api`'s `depends_on`, and set
-`HOROLOG_DATABASE_URL=sqlite+aiosqlite:///./data/horolog.db` in `.env`.
-
-**Stick to one API worker.** SSE, OAuth's CSRF state, and the booking-link
-rate limiter all live in-process — a second `uvicorn` worker won't see the
-others' state. Put a reverse proxy in front of one container instead of
-adding `--workers`.
-
-**Authentication:** this build is single-user and unauthenticated by design - it
-runs on your machine against your calendar. For a team instance, put it behind
-an SSO proxy (oauth2-proxy, Authelia, Tailscale, Cloudflare Access) rather than
-exposing it directly. Horolog trusts the identity your proxy asserts instead of
-rolling its own credential store.
-
-**Backups:** see [docs/BACKUP.md](docs/BACKUP.md) - one command either way,
-SQLite or Postgres. There's no schema-migration tooling, so back up before
-pulling a new version.
-
----
+Follow [the private setup](docs/HOME.md) and [backup guide](docs/BACKUP.md). Avoid exposing the service directly to the internet.
 
 ## Project layout
 
