@@ -35,8 +35,7 @@ export default function Login() {
               Welcome back
             </h1>
             <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">
-              This instance runs on your machine, so there is nothing to sign in to.
-              Your calendar never leaves it.
+              You signed in through your browser. This calendar is for one person.
             </p>
           </div>
 
@@ -58,23 +57,21 @@ export default function Login() {
             <div className="my-5 flex items-center gap-3">
               <span className="h-px flex-1 bg-border" />
               <span className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                Running a team instance?
+                Using another device?
               </span>
               <span className="h-px flex-1 bg-border" />
             </div>
 
             <div className="rounded-lg border border-border bg-secondary px-4 py-3">
               <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-                Put Horolog behind your existing SSO proxy - oauth2-proxy, Authelia,
-                Tailscale, Cloudflare Access. The app trusts the identity your proxy
-                asserts rather than rolling its own.
+                Use a private connection to your home server. Keep your owner password private.
               </p>
             </div>
           </div>
 
           <div className="border-t border-border bg-secondary/70 px-7 py-3.5 text-center">
             <span className="tabular text-[11px] text-muted-foreground">
-              No account · no telemetry · AGPL-3.0
+              Private calendar · AGPL-3.0
             </span>
           </div>
         </div>
