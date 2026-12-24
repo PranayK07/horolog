@@ -1,9 +1,13 @@
 name: CI
-
 on:
   push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "18 9 * * 1"
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,111 +16,80 @@ concurrency:
 jobs:
   api:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: services/api
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-
-      - run: uv pip install --system -e ".[dev]"
-
-      - name: Lint
-        run: ruff check . && ruff format --check .
-
-      - name: Types
-        run: mypy horolog
-
-      - name: Tests
-        # The scheduling engine has no I/O, so its properties are checked
-        # directly. The whole suite is about a second — there is no reason to
-        # split it out or run it nightly.
-        run: pytest -q
-
-      - name: Benchmark
-        # Not a pass/fail gate — printed into the job log so a placement change
-        # that quietly costs 10x shows up in the diff of two CI runs.
-        run: python -m horolog.bench
-
-      - name: Env example covers every setting
-        # A setting that exists in code but not in .env.example is a setting
-        # nobody self-hosting will ever discover.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.14.0"
+      - run: uv sync --locked --all-extras --no-install-project --no-build
+      - run: .venv/bin/ruff check . && .venv/bin/ruff format --check .
+      - run: .venv/bin/mypy horolog
+      - run: .venv/bin/python -m pytest -q
+      - run: .venv/bin/python -m horolog.bench
+      - name: Check settings documentation
         run: |
-          python - <<'PY'
+          .venv/bin/python - <<'PY'
           import pathlib, re
           from horolog.settings import Settings
           example = pathlib.Path("../../.env.example").read_text()
           documented = set(re.findall(r"HOROLOG_([A-Z0-9_]+)", example))
-          missing = sorted(
-              name for name in Settings.model_fields
-              if name.upper() not in documented
-          )
-          assert not missing, f"undocumented settings: {missing}"
-          print(f"all {len(Settings.model_fields)} settings documented")
+          missing = {name.upper() for name in Settings.model_fields} - documented
+          assert not missing, missing
           PY
+      - name: Audit pinned Python packages
+        if: success() || failure()
+        run: |
+          uv export --locked --all-extras --no-emit-project --no-hashes --no-annotate -o /tmp/deps.txt
+          uvx --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip -r /tmp/deps.txt
 
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: node --test ../../scripts/*.test.mjs
+      - run: npm run typecheck && npm run build
+      - name: Audit production and development packages
+        if: success() || failure()
+        run: npm audit --audit-level=moderate --ignore-scripts
 
-      - run: npm ci || npm install
-      - run: npm run typecheck
-      - run: npm run build
-
-  images:
+  containers:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Compose resolves .env from the repo root, and Postgres by default
-        # Regression check for a real bug: docker-compose.yml used to live in
-        # infra/, so `.env` (which the README tells every new user to create
-        # at the repo root) was silently ignored — every OAuth credential,
-        # LLM setting, and timezone override a user set had no effect. This
-        # would not have failed a plain `docker compose config` either; it
-        # has to assert on the *resolved* values, from a repo-root .env, or
-        # it proves nothing.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Generate temporary secrets and validate the service boundary
         run: |
-          cp .env.example .env
+          python3 scripts/init-home.py
           echo "HOROLOG_LLM_MODEL=ci-canary-value" >> .env
-          echo "POSTGRES_PASSWORD=ci-canary-password" >> .env
-          resolved=$(docker compose config)
-          echo "$resolved" | grep -q "HOROLOG_LLM_MODEL: ci-canary-value" || {
-            echo "::error::.env override was not applied — is docker-compose.yml still resolving .env from the right directory?"
-            exit 1
-          }
-          echo "$resolved" | grep -q "HOROLOG_DATABASE_URL: postgresql" || {
-            echo "::error::HOROLOG_DATABASE_URL did not default to Postgres — check it's still \${HOROLOG_DATABASE_URL:-...} and not hardcoded"
-            exit 1
-          }
-          rm .env
-
-      # Build only — proves the Dockerfiles work on every PR without needing
-      # a registry credential.
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: infra/Dockerfile.api
-          push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: infra/Dockerfile.web
-          push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          python3 scripts/check-compose.py --ci
+      - run: docker compose build api web
+      - name: Test the real web-to-API connection with disposable data
+        run: |
+          docker compose up -d --wait --wait-timeout 150 db
+          docker compose up -d --no-deps --wait --wait-timeout 150 api
+          docker compose up -d --no-deps --wait --wait-timeout 150 web
+          python3 scripts/smoke-home.py
+      - if: always()
+        run: docker compose down -v
