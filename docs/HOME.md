@@ -44,6 +44,6 @@ Write-back requires HOROLOG_CALENDAR_WRITEBACK_ENABLED=true and new consent. Out
 
 The Compose project name is horolog-home, isolating its volumes from upstream. Existing upstream credentials are plaintext. For migration, back up the original instance first, disconnect and revoke all existing grants there, and reconnect on the new instance. Never point this fork at a legacy token database. The API stops at startup if a token cannot be decrypted. Losing the key requires reauthorization. Tasks and event metadata are still readable in the database. Use encrypted disks and encrypted backups.
 
-For PostgreSQL backups, install age and store the private identity separately. Use `scripts/backup-home.sh age1YOUR_PUBLIC_RECIPIENT /private/backups/calendar.dump.age`. Only encrypted bytes reach the output file. Test recovery against a new empty database before relying on any backup. See [backup and restore](BACKUP.md).
+For PostgreSQL backups, install age and store the private identity separately. Use `bash scripts/backup-home.sh age1YOUR_PUBLIC_RECIPIENT /private/backups/calendar.dump.age`. Only encrypted bytes reach the output file. Test recovery against a new empty database before relying on any backup. See [backup and restore](BACKUP.md).
 
 For updates, run CI, review new provider permissions and lockfile changes, then back up and repeat the build and smoke checks. Use `docker compose down` to stop without deleting data. Never use the volume deletion option on the home server. Maintain one API worker. The service uses in-memory OAuth state and event streams.

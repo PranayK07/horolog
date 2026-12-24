@@ -3,7 +3,7 @@
 The home stack uses PostgreSQL. Its dump includes personal events and encrypted OAuth tokens. Use an age recipient whose private identity is stored off the server. Set restrictive permissions on the backup directory. Never store the token key in the database backup.
 
 ```bash
-scripts/backup-home.sh age1YOUR_PUBLIC_RECIPIENT /private/backups/calendar.dump.age
+bash scripts/backup-home.sh age1YOUR_PUBLIC_RECIPIENT /private/backups/calendar.dump.age
 ```
 
 Test restoration in a **separate** fresh checkout with a different Compose project and an empty database. Preserve the matching original token key separately for any eventual use of the restore. Keep the API and sync workers stopped while checking a backup.
