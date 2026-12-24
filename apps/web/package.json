@@ -3,10 +3,10 @@
   "version": "0.2.0",
   "private": true,
   "license": "AGPL-3.0-or-later",
-  "homepage": "https://github.com/ujjwalredd/horolog#readme",
+  "homepage": "https://github.com/PranayK07/horolog#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ujjwalredd/horolog.git"
+    "url": "git+https://github.com/PranayK07/horolog.git"
   },
   "scripts": {
     "dev": "node server.mjs --dev",
