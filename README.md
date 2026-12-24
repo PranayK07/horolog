@@ -19,9 +19,9 @@ Dropbox in 2024). At the time of writing no open-source equivalent existed:
 Cal.com covers booking links, but the auto-scheduling half - focus time, habits,
 priority preemption, automatic rescheduling - had not been built in the open.
 
-## Private home fork
+## Private home deployment
 
-Read [the deployment guide](docs/HOME.md) before adding accounts. This build requires one generated owner login and serves the web app only on loopback. The API and database stay inside Docker. Calendar access starts read-only.
+This edition adapts [Horolog](https://github.com/ujjwalredd/horolog) for a single owner. Read [the deployment guide](docs/HOME.md) before adding accounts. This build requires one generated owner login and serves the web app only on loopback. The API and database stay inside Docker. Calendar access starts read-only.
 
 ## Why this exists
 
