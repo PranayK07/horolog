@@ -33,10 +33,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ujjwalredd/horolog"
-Repository = "https://github.com/ujjwalredd/horolog.git"
-Issues = "https://github.com/ujjwalredd/horolog/issues"
-Documentation = "https://github.com/ujjwalredd/horolog/tree/main/docs"
+Homepage = "https://github.com/PranayK07/horolog"
+Repository = "https://github.com/PranayK07/horolog.git"
+Issues = "https://github.com/PranayK07/horolog/issues"
+Documentation = "https://github.com/PranayK07/horolog/tree/main/docs"
 
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.30"]
