@@ -64,7 +64,7 @@ const TRACKER_PROVIDERS: {
     label: "Todoist",
     className: "border border-red-200 bg-red-50/40 hover:bg-red-50 text-[#e44332]",
   },
-  { id: "github", label: "GitHub", className: "bg-slate-900 hover:bg-slate-800 text-white" },
+  { id: "github", label: "GitHub (public issues)", className: "bg-slate-900 hover:bg-slate-800 text-white" },
   {
     id: "notion",
     label: "Notion",
@@ -431,7 +431,7 @@ export default function Connect() {
             <h2 className="text-[15px] font-bold text-fg">Connect a tracker</h2>
             <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
               Started issues and open tasks are scheduled as tasks, fluidly, around everything
-              else. A personal API key needs no OAuth app.
+              else. For private GitHub issues, use a fine-grained token limited to selected repositories with Issues read permission.
             </p>
           </div>
           <div className="space-y-3">
