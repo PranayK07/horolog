@@ -1,85 +1,39 @@
-'use client'
+import { MessageSquareText, SlidersHorizontal, CalendarCheck } from "lucide-react"
 
-import * as React from "react"
-import { motion, type Variants } from "motion/react"
-import Balancer from "react-wrap-balancer"
-import { MessageSquare, Cpu, CalendarCheck } from "lucide-react"
-
-const container: Variants = {
-  hidden: {},
-  visible: { transition: { staggerChildren: 0.15, delayChildren: 0.1 } },
-}
-
-const item: Variants = {
-  hidden: { opacity: 0, y: 20, filter: 'blur(10px)' },
-  visible: {
-    opacity: 1,
-    y: 0,
-    filter: 'blur(0px)',
-    transition: { duration: 0.5, ease: [0.22, 1, 0.36, 1] },
-  },
-}
-
-const STEPS = [
+const steps = [
   {
-    icon: MessageSquare,
-    title: "1. Natural Intent",
-    description: "Type your raw intent exactly as you think it: 'I need to review the Q3 roadmap for 2 hours sometime before Friday'."
+    icon: MessageSquareText,
+    tone: "text-fixed-ink",
+    title: "Describe a task",
+    description: "“I need two hours to review my lecture notes before Friday.” Include a deadline, duration or preferred time of day.",
   },
   {
-    icon: Cpu,
-    title: "2. Edge Parsing",
-    description: "Your local LLM safely translates the sentence into a rigid JSON constraint schema without ever seeing your calendar."
+    icon: SlidersHorizontal,
+    tone: "text-ai-ink",
+    title: "Check the details",
+    description: "Your chosen AI model reads the request and picks out the time you need, the deadline and any limits you set.",
   },
   {
     icon: CalendarCheck,
-    title: "3. Precision Placement",
-    description: "The deterministic Python engine calculates the optimal slot within milliseconds, safely buffering around existing locks."
-  }
+    tone: "text-habit-ink",
+    title: "Review the plan",
+    description: "Horolog fits the work around your calendar. Preview the proposed times and choose what to add.",
+  },
 ]
 
 export function WorkflowSection() {
   return (
-    <section className="py-32 bg-secondary/20 overflow-hidden">
-      <div className="mx-auto max-w-6xl px-6">
-        <motion.div
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true, margin: '-80px' }}
-          variants={container}
-        >
-          <motion.div variants={item} className="mb-20 text-center max-w-3xl mx-auto">
-            <h2 className="font-serif text-[clamp(2.5rem,4vw,3.5rem)] text-foreground leading-[1.1] tracking-tight">
-              <Balancer>Intelligence without compromise.</Balancer>
-            </h2>
-            <p className="mt-6 text-[18px] leading-[1.8] text-muted-foreground font-light text-balance">
-              <Balancer>
-                Experience the ease of AI scheduling without sacrificing the exactness of mathematical constraints.
-              </Balancer>
-            </p>
-          </motion.div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8 relative">
-            {/* Connecting Line for Desktop */}
-            <div className="hidden md:block absolute top-[52px] left-[15%] right-[15%] h-px bg-border z-0" />
-
-            {STEPS.map((step, index) => {
-              const Icon = step.icon
-              return (
-                <motion.div key={index} variants={item} className="relative z-10 flex flex-col items-center text-center">
-                  <div className="mb-8 flex h-24 w-24 items-center justify-center rounded-full bg-background border border-border shadow-sm">
-                    <Icon className="text-foreground" size={32} strokeWidth={1.5} />
-                  </div>
-                  <h3 className="font-serif text-[22px] text-foreground mb-4">{step.title}</h3>
-                  <p className="text-[15px] leading-[1.7] text-muted-foreground font-light px-4">
-                    {step.description}
-                  </p>
-                </motion.div>
-              )
-            })}
-          </div>
-        </motion.div>
-      </div>
+    <section id="manifesto" className="mx-auto max-w-6xl px-6 py-16 md:py-24">
+      <h2 className="text-3xl font-semibold tracking-tight sm:text-4xl">From a task to time on your calendar</h2>
+      <ol className="mt-10 grid gap-8 md:grid-cols-3 md:gap-12">
+        {steps.map(({ icon: Icon, tone, title, description }) => (
+          <li key={title}>
+            <Icon size={28} aria-hidden className={tone} />
+            <h3 className="mt-4 text-xl font-semibold">{title}</h3>
+            <p className="mt-2 text-base leading-relaxed text-fg-muted">{description}</p>
+          </li>
+        ))}
+      </ol>
     </section>
   )
 }

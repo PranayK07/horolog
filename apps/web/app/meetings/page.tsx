@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Glyph } from "@/app/components/Glyph";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { PriorityPicker } from "@/app/components/PriorityPicker";
 import { Shell } from "@/app/components/Shell";
-import { Skeleton } from "@/app/components/Skeleton";
+import { ActiveIntents, EmptySchedule } from "@/app/components/ActiveIntents";
+import { control, IntentError, IntentWorkspace, pageTitle, PendingIcon, primary, removeButton, titleControl } from "@/app/components/IntentControls";
 import {
-  PRIORITY_TINT,
   api,
   createIntent,
   formatDuration,
@@ -14,15 +14,16 @@ import {
   type Intent,
   type Priority,
 } from "@/app/lib/api";
-import { Plus, Trash2, AlertTriangle, Video } from "lucide-react";
+import { Plus, Trash2, Video } from "lucide-react";
 
 interface BusyRow {
+  id: number;
   start: string;
   end: string;
   attendee: string;
 }
 
-const EMPTY_ROW: BusyRow = { start: "", end: "", attendee: "" };
+const EMPTY_ROW: BusyRow = { id: 0, start: "", end: "", attendee: "" };
 
 /** Smart Meeting creation - the one intent kind whose scheduling engine
  *  (attendee free/busy intersection, `Intent.blocked_slots`) already exists
@@ -37,6 +38,7 @@ export default function Meetings() {
   const [minutes, setMinutes] = useState(30);
   const [priority, setPriority] = useState<Priority>(2);
   const [rows, setRows] = useState<BusyRow[]>([{ ...EMPTY_ROW }]);
+  const nextRange = useRef(1);
 
   const load = useCallback(async () => {
     try {
@@ -88,205 +90,183 @@ export default function Meetings() {
     }
   }
 
-  function updateRow(index: number, patch: Partial<BusyRow>) {
-    setRows((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  function updateRow(id: number, patch: Partial<BusyRow>) {
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   }
 
   return (
     <Shell onPlanChange={load}>
-      <main className="mx-auto max-w-[920px] px-6 py-8">
-        <header className="mb-8">
-          <h1 className="text-[28px] font-bold text-fg">Smart Meetings</h1>
-          <p className="mt-1 text-[13.5px] text-fg-muted">
-            Placed only where every attendee is free - their busy time never touches your own calendar.
+      <IntentWorkspace>
+        <header className="mb-6">
+          <h1 className={pageTitle}>Meetings</h1>
+          <p className="mt-1 text-[15px] text-fg-muted">
+            Block out times when attendees are busy. These times stay off your calendar.
           </p>
         </header>
+        {error && <div className="mb-5"><IntentError>{error}</IntentError></div>}
 
-        {error && (
-          <div className="mb-6 rounded-card border border-red-200 bg-red-50/70 p-4 text-[13.5px] text-danger shadow-xs">
-            {error}
-          </div>
-        )}
-
-        <form
-          onSubmit={save}
-          className="mb-9 overflow-hidden rounded-card border border-black/[0.08] bg-surface shadow-sm transition-shadow hover:shadow-md"
-        >
-          <div className="grid gap-5 border-b border-black/[0.06] px-6 py-4.5 sm:grid-cols-3">
-            <label className="block sm:col-span-2">
-              <span className="mb-1.5 block text-[12px] font-semibold tracking-wider uppercase text-fg-muted">
-                Meeting Title
-              </span>
-              <input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Weekly sync"
-                className="h-11 w-full rounded-xl border border-black/[0.08] bg-bg px-4 text-[15px] font-medium outline-none transition-colors focus:border-accent"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1.5 block text-[12px] font-semibold tracking-wider uppercase text-fg-muted">
-                Duration
-              </span>
-              <select
-                value={minutes}
-                onChange={(e) => setMinutes(Number(e.target.value))}
-                className="tabular h-11 w-full rounded-xl border border-black/[0.08] bg-bg px-3.5 text-[14px] font-semibold outline-none focus:border-accent"
-              >
-                {[15, 30, 45, 60, 90, 120].map((m) => (
-                  <option key={m} value={m}>
-                    {m} min
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <div className="border-b border-black/[0.06] px-6 py-4.5">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-[12px] font-semibold tracking-wider uppercase text-fg-muted">
-                Attendee busy times
-              </span>
-              <button
-                type="button"
-                onClick={() => setRows((prev) => [...prev, { ...EMPTY_ROW }])}
-                className="inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:text-accent-hover"
-              >
-                <Plus size={13} />
-                Add range
-              </button>
+        <div className="grid items-start gap-6 @min-[940px]/workspace:grid-cols-[minmax(0,1.7fr)_minmax(330px,1fr)]">
+          <form onSubmit={save} className="@container/form min-w-0 rounded-2xl border border-line bg-surface shadow-sm">
+            <div className="grid gap-4 border-b border-line p-4 sm:p-6 @min-[440px]/form:grid-cols-[1fr_140px]">
+              <label className="min-w-0">
+                <span className="mb-2 block text-lg font-semibold tracking-tight">Meeting title</span>
+                <input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Weekly sync"
+                  className={titleControl}
+                />
+              </label>
+              <label>
+                <span className="mb-2 block text-lg font-semibold tracking-tight">Duration</span>
+                <select
+                  value={minutes}
+                  onChange={(e) => setMinutes(Number(e.target.value))}
+                  className={titleControl}
+                >
+                  {[15, 30, 45, 60, 90, 120].map((m) => (
+                    <option key={m} value={m}>{m} min</option>
+                  ))}
+                </select>
+              </label>
             </div>
-            <div className="space-y-2.5">
-              {rows.map((row, i) => (
-                <div key={i} className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="datetime-local"
-                    value={row.start}
-                    onChange={(e) => updateRow(i, { start: e.target.value })}
-                    className="tabular h-10 min-w-0 flex-1 rounded-xl border border-black/[0.08] bg-bg px-3 text-[13px] font-medium outline-none focus:border-accent"
-                  />
-                  <input
-                    type="datetime-local"
-                    value={row.end}
-                    onChange={(e) => updateRow(i, { end: e.target.value })}
-                    className="tabular h-10 min-w-0 flex-1 rounded-xl border border-black/[0.08] bg-bg px-3 text-[13px] font-medium outline-none focus:border-accent"
-                  />
-                  <input
-                    value={row.attendee}
-                    onChange={(e) => updateRow(i, { attendee: e.target.value })}
-                    placeholder="attendee (optional)"
-                    className="h-10 w-36 rounded-xl border border-black/[0.08] bg-bg px-3 text-[13px] font-medium outline-none focus:border-accent"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setRows((prev) => prev.filter((_, idx) => idx !== i))}
-                    disabled={rows.length === 1}
-                    aria-label="Remove range"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-fg-subtle transition-colors hover:bg-red-50 hover:text-danger disabled:opacity-30"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              ))}
-            </div>
-            {rows.every((r) => !r.start || !r.end) && (
-              <div className="mt-3 flex items-center gap-2 text-[12.5px] font-medium text-fg-muted">
-                <AlertTriangle size={14} />
-                No busy ranges yet - the meeting will schedule against your own calendar only.
+
+            <div className="p-4 sm:p-6">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold tracking-tight text-fg">
+                  Attendee busy times
+                </h2>
+                <motion.button
+                  type="button"
+                  onClick={() => {
+                    const id = nextRange.current++;
+                    setRows((prev) => [...prev, { ...EMPTY_ROW, id }]);
+                  }}
+                  whileTap={{ scale: 0.96 }}
+                  className="inline-flex min-h-9 items-center gap-1.5 pointer-coarse:min-h-11 rounded-[10px] bg-ai-soft px-3 text-sm font-semibold text-ai-ink transition-colors hover:ring-1 hover:ring-accent/40"
+                >
+                  <Plus size={16} /> Add range
+                </motion.button>
               </div>
-            )}
-          </div>
+              <div className="relative divide-y divide-line">
+                <AnimatePresence initial={false} mode="popLayout">
+                  {rows.map((row, index) => (
+                    <motion.div
+                      key={row.id}
+                      role="group"
+                      aria-label={`Busy range ${index + 1}`}
+                      layout="position"
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, x: 8, pointerEvents: "none" }}
+                      className="grid grid-cols-1 items-end gap-3 py-4 first:pt-0 last:pb-0 @min-[540px]/form:grid-cols-2"
+                    >
+                      <label className="min-w-0">
+                        <span className="mb-1.5 block text-sm font-semibold text-fg">Start</span>
+                        <input
+                          type="datetime-local"
+                          value={row.start}
+                          onChange={(e) => updateRow(row.id, { start: e.target.value })}
+                          className={control}
+                        />
+                      </label>
+                      <label className="min-w-0">
+                        <span className="mb-1.5 block text-sm font-semibold text-fg">End</span>
+                        <input
+                          type="datetime-local"
+                          value={row.end}
+                          onChange={(e) => updateRow(row.id, { end: e.target.value })}
+                          className={control}
+                        />
+                      </label>
+                      <div className="col-span-full flex items-end gap-3">
+                        <label className="min-w-0 grow">
+                          <span className="mb-1.5 block text-sm font-semibold text-fg">Attendee <span className="font-normal text-fg-muted">(optional)</span></span>
+                          <input
+                            value={row.attendee}
+                            onChange={(e) => updateRow(row.id, { attendee: e.target.value })}
+                            placeholder="Name or email"
+                            className={control}
+                          />
+                        </label>
+                        {rows.length > 1 && (
+                          <motion.button
+                            type="button"
+                            onClick={() => setRows((prev) => prev.filter((range) => range.id !== row.id))}
+                            disabled={rows.length === 1}
+                            aria-label="Remove range"
+                            whileTap={{ scale: 0.9 }}
+                            className={`${removeButton} mb-1 justify-self-end pointer-coarse:mb-0`}
+                          >
+                            <Trash2 size={17} aria-hidden />
+                          </motion.button>
+                        )}
+                      </div>
+                    </motion.div>
+                  ))}
+                </AnimatePresence>
+              </div>
+              {rows.every((r) => !r.start || !r.end) && (
+                <p className="mt-3 text-sm text-fg-muted">
+                  Leave the times blank to use only your calendar.
+                </p>
+              )}
+            </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-black/[0.06] bg-sunk/40 px-6 py-3.5">
-            <PriorityPicker value={priority} onChange={setPriority} />
-            <button
-              type="submit"
-              disabled={!title.trim() || saving}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-on-accent shadow-sm transition-all duration-150 hover:bg-accent-hover hover:shadow-md disabled:opacity-40"
-            >
-              <Plus size={16} />
-              {saving ? "Scheduling..." : "Add Meeting"}
-            </button>
-          </div>
-        </form>
-
-        <h2 className="mb-3.5 text-[12px] font-semibold tracking-wider uppercase text-fg-muted">
-          Smart Meetings {loaded ? `(${meetings.length})` : ""}
-        </h2>
-
-        {!loaded ? (
-          <ul aria-hidden className="space-y-3">
-            {Array.from({ length: 2 }).map((_, i) => (
-              <li
-                key={i}
-                className="flex items-center gap-4 rounded-card border border-black/[0.06] bg-surface p-4.5 shadow-sm"
+            <div className="flex flex-wrap items-end justify-between gap-4 border-t border-line p-4 sm:px-6 sm:py-5">
+              <div className="min-w-0">
+                <div className="mb-2 text-sm font-semibold text-fg">Priority</div>
+                <PriorityPicker value={priority} onChange={setPriority} />
+              </div>
+              <motion.button
+                type="submit"
+                disabled={!title.trim() || saving}
+                whileTap={{ scale: 0.97 }}
+                aria-busy={saving}
+                className={`${primary} w-full sm:w-auto`}
               >
-                <Skeleton className="h-10 w-1 shrink-0 rounded-full" />
-                <Skeleton className="h-[18px] w-[18px] shrink-0 rounded-full" />
-                <div className="min-w-0 flex-1 space-y-2">
-                  <Skeleton className="h-4 w-1/3" />
-                  <Skeleton className="h-3 w-1/2" />
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : meetings.length === 0 ? (
-          <div className="rounded-card border border-black/[0.06] bg-surface p-10 text-center shadow-sm">
-            <p className="text-[14px] font-semibold text-fg">No smart meetings yet</p>
-            <p className="mt-1 text-[13px] text-fg-muted">Configure one above, with or without attendee ranges.</p>
-          </div>
-        ) : (
-          <ul className="space-y-3">
-            {meetings.map((meeting) => {
+                {saving ? <PendingIcon /> : <Plus size={19} aria-hidden />}
+                {saving ? "Scheduling…" : "Add meeting"}
+              </motion.button>
+            </div>
+          </form>
+
+          <ActiveIntents
+            title="Active meetings"
+            items={meetings}
+            loading={!loaded}
+            onRemoved={load}
+            onError={setError}
+            empty={!error && (
+              <EmptySchedule kind="meeting" title="No meetings yet">
+                Add a title and duration to find a time.
+              </EmptySchedule>
+            )}
+          >
+            {(meeting) => {
               const ranges = meeting.blocked_slots?.length ?? 0;
               return (
-                <li
-                  key={meeting.id}
-                  className="group flex items-center gap-4 rounded-card border border-black/[0.06] bg-surface p-4.5 shadow-sm transition-all duration-200 hover:shadow-md"
-                >
-                  <span
-                    className="h-10 w-1 shrink-0 rounded-full"
-                    style={{ background: PRIORITY_TINT[meeting.priority as Priority] }}
-                    aria-hidden
-                  />
-                  <span className="shrink-0 text-accent">
-                    <Glyph kind={meeting.kind} size={18} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[15px] font-semibold text-fg">{meeting.title}</div>
-                    <div className="tabular mt-1 text-[12.5px] font-medium text-fg-muted">
-                      {formatDuration(meeting.minutes_per_period)} ·{" "}
-                      {ranges > 0 ? `${ranges} attendee range${ranges === 1 ? "" : "s"} avoided` : "no attendee ranges"}
-                    </div>
-                    {meeting.zoom_join_url && (
+                <>
+                  {formatDuration(meeting.minutes_per_period)}
+                  {ranges > 0 && ` · ${ranges} busy range${ranges === 1 ? "" : "s"} avoided`}
+                  {meeting.zoom_join_url && (
+                    <div>
                       <a
                         href={meeting.zoom_join_url}
                         target="_blank"
                         rel="noreferrer"
-                        className="mt-1.5 inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-accent hover:underline"
+                        className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-xl bg-fixed-soft px-3 text-[13px] font-semibold text-fixed-ink hover:underline"
                       >
-                        <Video size={13} />
-                        Join Zoom
+                        <Video size={16} /> Join Zoom
                       </a>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.remove(meeting.id);
-                      await load();
-                    }}
-                    aria-label={`Remove ${meeting.title}`}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-subtle opacity-0 transition-all duration-150 hover:bg-red-50 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </li>
+                    </div>
+                  )}
+                </>
               );
-            })}
-          </ul>
-        )}
-      </main>
+            }}
+          </ActiveIntents>
+        </div>
+      </IntentWorkspace>
     </Shell>
   );
 }

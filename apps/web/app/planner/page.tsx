@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Glyph, KIND_LABEL } from "@/app/components/Glyph";
-import { PRIORITY_LABEL, RULE } from "@/app/components/Grid";
 import { CommandBar } from "@/app/components/CommandBar";
 import { Shell } from "@/app/components/Shell";
-import { api, formatDuration, minutesBetween, type Plan, type Block, type Busy, type FixedEvent, type EventResult, type Priority } from "@/app/lib/api";
+import { api, formatDuration, PRIORITY_NAME, PRIORITY_TINT, type Plan, type FixedEvent, type EventResult } from "@/app/lib/api";
+import { blocksToEvents, busyToEvents, EXTERNAL_PREFIX, FIXED_PREFIX } from "@/app/lib/calendarEvents";
 import { Button } from "@/components/ui/button";
 import { DayPlanner } from "./DayPlanner";
 import { EventManager, type CalendarActions, type Event } from "@/components/ui/event-manager";
@@ -14,40 +14,19 @@ import {
   Download,
   AlertTriangle,
   Sparkles,
-  Command,
+  Plus,
+  ChevronDown,
+  CalendarDays,
   Link2,
 } from "lucide-react";
 
-/** Map backend priority number to EventManager color-filter values.
- *  Rendering itself no longer reads these — `EventCard`/`ListView` in
- *  `event-manager.tsx` read `Event.priority` directly and paint it with
- *  `PRIORITY_TINT`/`RULE`/`FILL`, the same accent system every other view
- *  uses. `color` only still drives the toolbar's "filter by color" chips
- *  and the manual create-event dialog's swatch picker, so it still needs a
- *  distinct, named value per priority. */
-const PRIORITY_COLOR: Record<number, string> = {
-  1: "p1",
-  2: "p2",
-  3: "p3",
-  4: "p4",
-};
-
-/** Stone, the same neutral hue `--color-accent` is drawn from, at
- *  descending weights — so even the secondary filter/picker UI reads as
- *  the same one-hue system instead of introducing its own palette. One
- *  extra entry for real external events, which have no priority of their
- *  own and need to read as visually distinct rather than a fifth "normal"
- *  block. */
 const COLORS = [
-  { name: "Critical", value: "p1", bg: "bg-stone-800", text: "text-stone-800" },
-  { name: "High", value: "p2", bg: "bg-stone-600", text: "text-stone-700" },
-  { name: "Normal", value: "p3", bg: "bg-stone-400", text: "text-stone-600" },
-  { name: "Low", value: "p4", bg: "bg-stone-300", text: "text-stone-500" },
-  { name: "External", value: "slate", bg: "bg-slate-400", text: "text-slate-700" },
+  { name: "Critical", value: "p1", bg: "bg-critical", text: "text-critical-ink" },
+  { name: "High", value: "p2", bg: "bg-high", text: "text-high-ink" },
+  { name: "Normal", value: "p3", bg: "bg-normal", text: "text-normal-ink" },
+  { name: "Low", value: "p4", bg: "bg-low", text: "text-low-ink" },
+  { name: "External", value: "slate", bg: "bg-fixed", text: "text-fixed-ink" },
 ];
-
-const EXTERNAL_PREFIX = "external-";
-const FIXED_PREFIX = "fixed-";
 
 function fixedPayload(event: Omit<Event, "id">): Omit<FixedEvent, "id"> {
   return {
@@ -61,77 +40,11 @@ function fixedPayload(event: Omit<Event, "id">): Omit<FixedEvent, "id"> {
   };
 }
 
-function kindToCategory(kind: string): string {
-  return kind.charAt(0).toUpperCase() + kind.slice(1);
-}
-
-/** Convert backend Block[] to EventManager Event[] */
-function blocksToEvents(blocks: Block[]): Event[] {
-  return blocks.map((block) => {
-    const tags: string[] = [PRIORITY_LABEL[block.priority]];
-    if (block.moved_from !== null && block.moved_from !== block.start) {
-      tags.push("Moved");
-    }
-    if (block.energy) {
-      tags.push(block.energy.charAt(0).toUpperCase() + block.energy.slice(1) + " Energy");
-    }
-    return {
-      // Multiple chunks of the same occurrence (a long focus session split
-      // into two sittings, say) share intent_id + occurrence — chunk has to
-      // be part of the key too, or React sees duplicate ids and month view
-      // (which lists several events per day cell) renders it visibly.
-      id: `${block.intent_id}-${block.occurrence}-${block.chunk}`,
-      title: block.title,
-      description: `${KIND_LABEL[block.kind]} · Chunk ${block.chunk} · ${formatDuration(minutesBetween(block.start, block.end))}`,
-      startTime: new Date(block.start),
-      endTime: new Date(block.end),
-      color: PRIORITY_COLOR[block.priority] || "p3",
-      category: kindToCategory(block.kind),
-      priority: block.priority,
-      kind: block.kind,
-      tags,
-    };
-  });
-}
-
-/** Imported commitments stay read-only. Locally created events have stable IDs
- *  and exact timestamps independent of the solver’s busy-slot boundaries. */
-function busyToEvents(busy: Busy[]): Event[] {
-  return busy.map((event, index) => {
-    const fixed = event.fixed;
-    if (event.source === "fixed" && fixed) {
-      const priority = ([1, 2, 3, 4] as Priority[]).find((p) => PRIORITY_COLOR[p] === fixed.color);
-      return {
-        id: FIXED_PREFIX + fixed.id + (fixed.repeat ? "@" + fixed.start : ""),
-        editable: !fixed.repeat,
-        series: fixed.repeat ? { ...fixed.repeat, masterId: FIXED_PREFIX + fixed.id } : undefined,
-        title: fixed.title,
-        description: fixed.description,
-        startTime: new Date(fixed.start),
-        endTime: new Date(fixed.end),
-        category: fixed.category,
-        color: fixed.color,
-        tags: fixed.tags,
-        priority,
-      };
-    }
-    return {
-      id: EXTERNAL_PREFIX + index,
-      title: event.label || "Busy",
-      description: `External · ${event.source}`,
-      startTime: new Date(event.start),
-      endTime: new Date(event.end),
-      color: "slate",
-      category: "External",
-      tags: ["Locked"],
-      readOnly: true,
-    };
-  });
-}
-
 export default function Planner() {
   const [flexibleOpen, setFlexibleOpen] = useState(false);
   const calendar = useRef<CalendarActions>(null);
+  const planButton = useRef<HTMLButtonElement>(null);
+  const planOpener = useRef<HTMLElement | null>(null);
   const [planningDay, setPlanningDay] = useState<string | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -202,43 +115,48 @@ export default function Planner() {
     return mutateEvent(() => api.remove(id.replace(/-\d+-\d+$/, "")));
   }
 
-  return (
-    <Shell onPlanChange={load} onAddTime={() => plan && setPlanningDay(plan.origin.slice(0, 10))}>
-      <CommandBar open={flexibleOpen} onClose={() => setFlexibleOpen(false)} onCaptured={() => void load()} />
-      <main className="mx-auto max-w-[1440px] px-6 py-8">
-        {/* Header */}
-        <header className="mb-7 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[28px] font-bold text-fg">Planner</h1>
-            <p className="mt-1 text-[13.5px] text-fg-muted">
-              {plan ? (
-                <span className="inline-flex items-center gap-2">
-                  <span className="font-semibold text-fg">{calendarEvents.filter((event) => !event.readOnly).length} blocks</span>
-                  <span>·</span>
-                  <span>{formatDuration(scheduledMinutes)} scheduled</span>
-                  <span>·</span>
-                  <span className="tabular text-accent font-medium">solved in {plan.solve_ms.toFixed(1)}ms</span>
-                </span>
-              ) : (
-                "Loading schedule..."
-              )}
-            </p>
-          </div>
+  function planDay(day: string) {
+    // The exact-time editor can outlive this first dialog. Keep the opener
+    // outside both dialogs, including Add time and keyboard shortcut origins.
+    const active = document.activeElement;
+    planOpener.current = active instanceof HTMLElement && active !== document.body ? active : planButton.current;
+    setPlanningDay(day);
+  }
+  const openPlanner = plan ? () => planDay(calendar.current?.selectedDay() ?? plan.origin.slice(0, 10)) : undefined;
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" className="h-9.5" onClick={() => setFlexibleOpen(true)}>
-              Flexible task
-            </Button>
-            <Button className="h-9.5" disabled={!plan} onClick={() => plan && setPlanningDay(plan.origin.slice(0, 10))}>
-              <Sparkles size={16} /> Plan with AI
-            </Button>
+  return (
+    <Shell onPlanChange={load} onAddTime={openPlanner}>
+      <CommandBar open={flexibleOpen} onClose={() => setFlexibleOpen(false)} onCaptured={() => void load()} />
+      <main className="mx-auto max-w-[1600px] px-4 py-5 sm:px-7 sm:py-7">
+        <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-page font-semibold leading-tight tracking-tight text-fg">Planner</h1>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 tabular text-caption text-fg-muted">
+              {plan ? (
+                <>
+                  <span className="font-medium text-fg">{calendarEvents.filter((event) => !event.readOnly).length} blocks</span>
+                  <span aria-hidden>·</span>
+                  <span>{formatDuration(scheduledMinutes)} scheduled</span>
+                </>
+              ) : error ? "Schedule unavailable" : "Loading schedule…"}
+            </div>
+          </div>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
             <a
               href="/api/plan.ics"
-              className="inline-flex h-9.5 items-center gap-1.5 rounded-xl border border-black/[0.08] bg-surface px-4 text-[13px] font-semibold text-fg shadow-sm transition-all duration-150 hover:bg-sunk hover:shadow-md"
+              aria-label="Export .ics"
+              title="Export .ics"
+              className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-xl text-caption font-medium text-fg transition-colors hover:bg-sunk hover:text-fg sm:h-10 sm:w-auto sm:px-3"
             >
-              <Download size={14} className="text-fg-muted" />
-              Export .ics
+              <Download size={16} />
+              <span className="hidden sm:inline">Export .ics</span>
             </a>
+            <Button variant="outline" className="flex-1 px-2 min-[360px]:px-3 sm:h-10 sm:flex-none" onClick={() => setFlexibleOpen(true)}>
+              <Plus /> Flexible task
+            </Button>
+            <Button ref={planButton} className="flex-1 px-2 min-[360px]:px-3 sm:h-10 sm:flex-none sm:px-4" disabled={!plan} onClick={openPlanner}>
+              <Sparkles /> Plan with AI
+            </Button>
           </div>
         </header>
 
@@ -249,7 +167,7 @@ export default function Planner() {
             onDismiss={() => setPlanningDay(null)}
             onExact={(day) => {
               setPlanningDay(null);
-              calendar.current?.openExact(day);
+              calendar.current?.openExact(day, planOpener.current);
             }}
             onSaved={async (result, day) => {
               setNotice(result);
@@ -260,155 +178,117 @@ export default function Planner() {
         )}
 
         {error && (
-          <div className="mb-6 rounded-card border border-red-200/80 bg-red-50/60 p-4 shadow-sm">
+          <div className="mb-6 rounded-card border border-danger/25 bg-danger-soft p-4 shadow-sm">
             <div className="flex items-center gap-2 text-[13.5px] font-semibold text-danger">
               <AlertTriangle size={16} />
-              <span>{error}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
             </div>
             <button type="button" onClick={load} className="mt-2 text-sm underline">Reload schedule</button>
           </div>
         )}
 
         {notice && (
-          <div role="status" className={`mb-5 flex items-center justify-between gap-3 rounded-card border p-4 text-sm ${
-            notice.sync === "pending" ? "border-amber-300 bg-amber-50 text-amber-950" : "border-black/10 bg-surface text-fg"
+          <div role="status" className={`mb-5 flex flex-wrap items-center justify-between gap-3 rounded-card border p-4 text-sm ${
+            notice.sync === "pending" ? "border-task/40 bg-task-soft text-task-ink" : "border-line bg-surface text-fg"
           }`}>
-            <span>{notice.message}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{notice.message}</span>
             {notice.sync === "pending" && <Link href="/connect" className="shrink-0 underline">Calendars &amp; Sync</Link>}
             <button type="button" className="shrink-0 underline" onClick={() => setNotice(null)}>Dismiss</button>
           </div>
         )}
 
         {plan && plan.blocks.length === 0 && plan.busy.length === 0 && (
-          <div className="mb-6 rounded-card border border-black/[0.08] bg-surface p-5 shadow-sm">
-            <h2 className="text-[14px] font-semibold text-fg">Nothing scheduled yet</h2>
-            <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
-              Add your first event or connect an existing calendar.
-            </p>
-            <ul className="mt-3 space-y-2 text-[13px] text-fg-muted">
-              <li>Use <strong>Plan with AI</strong> to fit tasks around your day, or choose <strong>Exact time</strong> for a fixed appointment.</li>
-              <li className="flex items-center gap-2">
-                <kbd className="tabular inline-flex items-center gap-0.5 rounded-md border border-black/[0.08] bg-sunk px-1.5 py-0.5 text-[10.5px] font-mono">
-                  <Command size={10} />K
-                </kbd>
-                preview your day or a weekly series
-              </li>
-              <li className="flex items-center gap-2">
-                <Link2 size={13} className="text-accent" />
-                <Link href="/connect" className="font-medium text-accent hover:underline">
-                  Connect a calendar
-                </Link>
-                {" "}to pull in what you already have
-              </li>
-            </ul>
-          </div>
+          <details className="group mb-4 rounded-xl border border-fixed/20 bg-fixed-soft text-sm text-fixed-ink">
+            <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 [&::-webkit-details-marker]:hidden">
+              <CalendarDays size={17} className="shrink-0" />
+              <span className="font-semibold">Nothing scheduled yet</span>
+              <span className="hidden sm:inline">Add your first event or connect an existing calendar.</span>
+              <ChevronDown size={16} className="ml-auto transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="space-y-1.5 px-4 pb-4">
+              <p className="sm:hidden">Add your first event or connect an existing calendar.</p>
+              <p>Use <strong>Plan with AI</strong> to fit tasks around your day, or choose <strong>Exact time</strong> for a fixed appointment.</p>
+              <p>Press <kbd className="rounded-md border border-current/20 bg-surface px-1.5 py-0.5 font-mono text-xs">⌘ K</kbd> to preview your day or a weekly series.</p>
+              <Link href="/connect" className="inline-flex items-center gap-1.5 font-medium underline underline-offset-2">
+                <Link2 size={14} /> Connect a calendar to pull in what you already have
+              </Link>
+            </div>
+          </details>
         )}
 
-        {/* Calendar + Sidebar */}
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_250px]">
-          <section aria-label="Calendar view" className="min-w-0">
-            <EventManager
-              calendarRef={calendar}
-              onPlanDay={setPlanningDay}
-              events={calendarEvents}
-              onEventCreate={handleEventCreate}
-              onEventUpdate={handleEventUpdate}
-              onEventDelete={handleEventDelete}
-              categories={["Task", "Habit", "Focus", "Buffer", "Meeting", "External"]}
-              availableTags={["Critical", "High", "Normal", "Low", "Moved", "Locked", "High Energy", "Medium Energy", "Low Energy"]}
-              colors={COLORS}
-              defaultView="month"
-              className="min-h-[600px]"
-            />
-          </section>
-
-          <aside className="space-y-4">
+        {(movedCount > 0 || (plan && !plan.complete)) && (
+          <div className="mb-4 flex flex-wrap gap-3">
             {movedCount > 0 && (
-              <Panel title="Shift Stability">
-                <div className="flex items-start gap-2.5">
-                  <Sparkles size={16} className="mt-0.5 shrink-0 text-accent" />
-                  <p className="text-[13px] leading-relaxed text-fg-muted">
-                    <span className="font-semibold text-fg">{movedCount} {movedCount === 1 ? "block" : "blocks"}</span> shifted to fit new commitments. All other tasks remained untouched.
-                  </p>
-                </div>
-              </Panel>
+              <details className="min-w-0 flex-1 basis-60 rounded-xl border border-ai/25 bg-ai-soft px-4 py-2.5 text-sm text-ai-ink">
+                <summary className="cursor-pointer font-medium">Shift Stability · {movedCount} moved</summary>
+                <p className="pt-2">{movedCount} {movedCount === 1 ? "block" : "blocks"} shifted to fit new commitments. All other tasks remained untouched.</p>
+              </details>
             )}
-
             {plan && !plan.complete && (
-              <Panel title="Unmet Demand">
-                <ul className="space-y-3">
-                  {plan.unmet.map((item) => (
-                    <li key={`${item.intent_id}-${item.title}`} className="flex gap-2.5">
-                      <span
-                        className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
-                        style={{ background: RULE[item.priority] }}
-                        aria-hidden
-                      />
-                      <div className="min-w-0">
-                        <span className="block truncate text-[13px] font-semibold text-fg">{item.title}</span>
-                        <span className="tabular text-[11.5px] text-danger font-medium">
-                          {formatDuration(item.shortfall_minutes)} short · {PRIORITY_LABEL[item.priority]}
-                        </span>
-                      </div>
+              <details className="min-w-0 flex-1 basis-60 rounded-xl border border-task/25 bg-task-soft px-4 py-2.5 text-sm text-task-ink">
+                <summary className="cursor-pointer font-medium">Unmet Demand · {plan.unmet.length} short</summary>
+                <ul className="mt-2 space-y-1.5">
+                  {plan.unmet.map((item, i) => (
+                    <li key={`${item.intent_id}-${i}`} className="flex items-start gap-2">
+                      <span className="mt-1.5 size-2 shrink-0 rounded-full" style={{ background: PRIORITY_TINT[item.priority] }} aria-hidden />
+                      <span className="min-w-0 break-words">
+                        <strong>{item.title}</strong> · {formatDuration(item.shortfall_minutes)} short · {PRIORITY_NAME[item.priority]}
+                      </span>
                     </li>
                   ))}
                 </ul>
-                <p className="mt-3.5 border-t border-black/[0.06] pt-3 text-[12px] text-fg-muted">
-                  Widen daily windows or lower priority to fit remaining demand.
-                </p>
-              </Panel>
+                <p className="mt-2">Widen daily windows or lower priority to fit remaining demand.</p>
+              </details>
             )}
+          </div>
+        )}
 
-            <Panel title="Legend">
-              <ul className="space-y-2.5">
-                {(["task", "habit", "focus", "buffer", "meeting"] as const).map((kind) => (
-                  <li key={kind} className="flex items-center gap-2.5 text-[13px] text-fg font-medium">
-                    <span className="text-accent">
-                      <Glyph kind={kind} size={15} />
-                    </span>
-                    {KIND_LABEL[kind]}
-                  </li>
-                ))}
-              </ul>
-              <div className="mt-4 space-y-2.5 border-t border-black/[0.06] pt-3.5">
-                {([1, 2, 3, 4] as const).map((priority) => (
-                  <div key={priority} className="flex items-center gap-2.5 text-[12.5px] text-fg-muted font-medium">
-                    <span
-                      className="h-3.5 w-1 rounded-full"
-                      style={{ background: RULE[priority] }}
-                      aria-hidden
-                    />
-                    {PRIORITY_LABEL[priority]} Priority
-                  </div>
-                ))}
-                <div className="flex items-center gap-2.5 pt-1 text-[12px] text-fg-muted">
-                  <span
-                    className="h-3.5 border-l-2 border-dashed"
-                    style={{ borderColor: RULE[3] }}
-                    aria-hidden
-                  />
-                  Moved block
-                </div>
-                <div className="flex items-center gap-2.5 text-[12px] text-fg-muted">
-                  <span className="h-3.5 w-1 rounded-full bg-slate-300" aria-hidden />
-                  Real calendar meeting
-                </div>
-              </div>
-            </Panel>
-          </aside>
-        </div>
+        <section aria-label="Calendar view">
+          <EventManager
+            calendarRef={calendar}
+            onPlanDay={plan ? planDay : undefined}
+            events={calendarEvents}
+            onEventCreate={handleEventCreate}
+            onEventUpdate={handleEventUpdate}
+            onEventDelete={handleEventDelete}
+            categories={["Task", "Habit", "Focus", "Buffer", "Meeting", "External"]}
+            availableTags={["Critical", "High", "Normal", "Low", "Moved", "Locked", "High Energy", "Medium Energy", "Low Energy"]}
+            colors={COLORS}
+            defaultView="week"
+            loading={!plan && !error}
+          />
+        </section>
+
+        <details className="group mt-3 text-caption text-fg-muted">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-lg py-2 hover:text-fg [&::-webkit-details-marker]:hidden">
+            <span aria-hidden className="flex -space-x-0.5">
+              {(["task", "habit", "focus", "buffer", "meeting"] as const).map((kind) => (
+                <span key={kind} className="size-3 rounded-full ring-2 ring-background" style={{ background: `var(--color-${kind})` }} />
+              ))}
+            </span>
+            <span className="font-medium">Legend</span>
+            <ChevronDown size={14} className="transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="mt-1 flex flex-wrap items-center gap-x-5 gap-y-2">
+            {(["task", "habit", "focus", "buffer", "meeting"] as const).map((kind) => (
+              <span key={kind} className="inline-flex items-center gap-1.5 font-medium" style={{ color: `var(--color-${kind}-ink)` }}>
+                <Glyph kind={kind} /> {KIND_LABEL[kind]}
+              </span>
+            ))}
+            <span className="inline-flex items-center gap-1.5"><span className="h-3.5 w-1 rounded bg-fixed" />Fixed event or real calendar meeting</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-3.5 border-l-2 border-dashed border-fg-muted" />Moved block</span>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2">
+            {([1, 2, 3, 4] as const).map((priority) => (
+              <span key={priority} className="inline-flex items-center gap-1.5">
+                <span className="size-2 rounded-full" style={{ background: PRIORITY_TINT[priority] }} />
+                {PRIORITY_NAME[priority]} Priority
+              </span>
+            ))}
+          </div>
+          {plan && <p className="mt-3 tabular-nums">Schedule calculated in {plan.solve_ms.toFixed(1)} ms</p>}
+        </details>
       </main>
     </Shell>
-  );
-}
-
-function Panel({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="rounded-card border border-black/[0.06] bg-surface p-4.5 shadow-sm">
-      <h2 className="mb-3 text-[11px] font-semibold tracking-wider uppercase text-fg-muted">
-        {title}
-      </h2>
-      {children}
-    </div>
   );
 }

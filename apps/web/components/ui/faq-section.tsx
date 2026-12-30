@@ -1,70 +1,42 @@
-'use client'
-
-import * as React from "react"
-import { motion, type Variants } from "motion/react"
-import Balancer from "react-wrap-balancer"
-
-const container: Variants = {
-  hidden: {},
-  visible: { transition: { staggerChildren: 0.1, delayChildren: 0.1 } },
-}
-
-const item: Variants = {
-  hidden: { opacity: 0, y: 20, filter: 'blur(10px)' },
-  visible: {
-    opacity: 1,
-    y: 0,
-    filter: 'blur(0px)',
-    transition: { duration: 0.4, ease: [0.22, 1, 0.36, 1] },
-  },
-}
+import { Plus } from "lucide-react"
 
 const FAQS = [
   {
     question: "Do I need an OpenAI API key?",
-    answer: "No. While Horolog supports OpenAI and Anthropic, it is built to run flawlessly with local LLMs like Llama 3 via Ollama. You can run the entire stack fully air-gapped on your own hardware."
+    answer: "No. You can run a local model like Llama 3 with Ollama. You can also use Anthropic or OpenAI with your own key."
   },
   {
     question: "Does the LLM have access to my calendar data?",
-    answer: "Never. The LLM acts purely as a linguistic parser to generate a JSON schema of your intent (e.g. 'Gym for 1 hour'). The deterministic Python engine handles the actual schedule constraints and calendar data entirely separately."
+    answer: "When you capture a task, the model reads the text you enter. Horolog’s scheduler checks your calendar separately. If you choose a hosted model, your request goes to that provider."
   },
   {
     question: "How do I sync it with my work calendar?",
-    answer: "Horolog supports CalDAV and direct ICS feeds. You can connect your Google Workspace, Microsoft Exchange, or Apple Calendar locally without exposing credentials to a third-party cloud."
+    answer: "Open Calendars to connect Google or Outlook. For Apple Calendar or another provider, use a CalDAV connection or an iCalendar feed."
   },
   {
     question: "Is this production ready for teams?",
-    answer: "Horolog is designed as a single-player engine by default to guarantee absolute privacy. However, you can deploy it behind an SSO proxy (like Authelia or Tailscale) to share the instance securely across your organization."
+    answer: "Horolog is designed for one person. You can manage access through a proxy such as Authelia, but everyone with access to an instance shares its calendar."
   }
 ]
 
 export function FaqSection() {
   return (
-    <section className="py-32 bg-background overflow-hidden border-y border-border">
-      <div className="mx-auto max-w-4xl px-6">
-        <motion.div
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true, margin: '-80px' }}
-          variants={container}
-        >
-          <motion.div variants={item} className="mb-16 text-center">
-            <h2 className="font-serif text-[clamp(2rem,4vw,3.5rem)] text-foreground leading-[1.1] tracking-tight">
-              <Balancer>Frequently asked questions.</Balancer>
-            </h2>
-          </motion.div>
-
-          <div className="space-y-6">
-            {FAQS.map((faq, index) => (
-              <motion.div key={index} variants={item} className="p-8 rounded-2xl bg-secondary/30 border border-border transition-colors hover:bg-secondary/50">
-                <h3 className="text-[17px] font-semibold text-foreground mb-3">{faq.question}</h3>
-                <p className="text-[15px] leading-relaxed text-muted-foreground font-light">
-                  {faq.answer}
-                </p>
-              </motion.div>
-            ))}
-          </div>
-        </motion.div>
+    <section id="faq" className="border-t border-line bg-background py-16 md:py-24">
+      <div className="mx-auto grid max-w-6xl gap-8 px-6 md:grid-cols-[2fr_3fr] md:gap-16">
+        <h2 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+          Frequently asked questions
+        </h2>
+        <div className="divide-y divide-line border-y border-line">
+          {FAQS.map(faq => (
+            <details key={faq.question} className="group">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-5 text-lg font-medium hover:text-accent [&::-webkit-details-marker]:hidden">
+                {faq.question}
+                <Plus size={21} className="shrink-0 text-accent transition-transform group-open:rotate-45" aria-hidden />
+              </summary>
+              <p className="pb-6 pr-8 leading-relaxed text-fg-muted">{faq.answer}</p>
+            </details>
+          ))}
+        </div>
       </div>
     </section>
   )

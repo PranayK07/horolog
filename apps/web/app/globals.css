@@ -1,256 +1,356 @@
 @import "tailwindcss";
-/* Bodoni Moda, Jost, and JetBrains Mono are vendored via next/font in
-   layout.tsx (build-time, zero runtime requests) and exposed here as the
-   --font-bodoni-moda / --font-jost / --font-jetbrains-mono variables below —
-   this file no longer fetches anything from Google's CDN. */
 
-/* ---------------------------------------------------------------------------
-   Horolog Ultra-Luxury Design Tokens - Liquid Glass / High-end Minimalist
-   --------------------------------------------------------------------------- */
+@custom-variant dark (&:where(.dark, .dark *));
 
-@theme {
-  /* Colors */
-  --color-bg: #fafaf9;           /* Stone 50: warm off-white */
-  --color-surface: #ffffff;
-  --color-sunk: #f5f5f4;         /* Stone 100 */
+/* Keep dynamic calendar colors available even when the value comes from an
+   event's kind at runtime. Each role has a rule, a wash, and ink for the wash. */
+@theme static {
+  --color-bg: oklch(98.5% 0.004 295);
+  --color-surface: oklch(99.7% 0.001 105);
+  --color-sidebar: oklch(96.5% 0.014 290);
+  --color-sunk: oklch(96% 0.008 280);
+  --color-fg: oklch(25% 0.033 272);
+  --color-fg-muted: oklch(43.5% 0.027 270);
+  --color-fg-subtle: oklch(48.5% 0.023 270);
+  --color-line: oklch(90.5% 0.011 278);
+  --color-line-strong: oklch(63.5% 0.024 278);
 
-  --color-fg: #0c0a09;           /* Stone 950 */
-  --color-fg-muted: #57534e;     /* Stone 600 */
-  --color-fg-subtle: #78716c;    /* Stone 500 — 4.59:1 on --color-bg, passes WCAG AA (Stone 400 was 2.41:1, a real failure) */
+  --color-accent: oklch(52.5% 0.24 290);
+  --color-accent-hover: oklch(46% 0.226 290);
+  --color-on-accent: oklch(99.7% 0.001 105);
 
-  --color-line: rgba(28, 25, 23, 0.08); /* Stone 900 with low opacity */
-  --color-line-strong: rgba(28, 25, 23, 0.15);
+  --color-task: oklch(59% 0.145 55);
+  --color-task-soft: oklch(93.8% 0.052 78);
+  --color-task-ink: oklch(42% 0.105 52);
+  --color-focus: oklch(57% 0.21 306);
+  --color-focus-soft: oklch(93.2% 0.04 305);
+  --color-focus-ink: oklch(42.6% 0.166 304);
+  --color-habit: oklch(54.5% 0.094 180);
+  --color-habit-soft: oklch(92.8% 0.047 178);
+  --color-habit-ink: oklch(40% 0.067 184);
+  --color-meeting: oklch(56.5% 0.18 354);
+  --color-meeting-soft: oklch(93.2% 0.037 355);
+  --color-meeting-ink: oklch(42.5% 0.141 357);
+  --color-buffer: oklch(55.7% 0.095 142);
+  --color-buffer-soft: oklch(93.2% 0.045 141);
+  --color-buffer-ink: oklch(39.8% 0.079 143);
+  --color-fixed: oklch(55.2% 0.192 258);
+  --color-fixed-soft: oklch(93% 0.034 253);
+  --color-fixed-ink: oklch(41.6% 0.141 260);
+  --color-ai: var(--color-accent);
+  --color-ai-soft: oklch(93.3% 0.034 292);
+  --color-ai-ink: oklch(43% 0.18 290);
 
-  --color-primary: #1c1917;      /* Stone 900 */
-  --color-primary-foreground: #ffffff;
-  
-  --color-accent: #292524;       /* Stone 800 - monochrome neutral */
-  --color-accent-hover: #44403c; /* Stone 700 */
-  --color-on-accent: #ffffff;
+  --color-critical: oklch(56% 0.20 22);
+  --color-critical-soft: oklch(93.8% 0.03 25);
+  --color-critical-ink: oklch(45% 0.165 20);
+  --color-high: var(--color-task);
+  --color-high-soft: var(--color-task-soft);
+  --color-high-ink: var(--color-task-ink);
+  --color-normal: var(--color-fixed);
+  --color-normal-soft: var(--color-fixed-soft);
+  --color-normal-ink: var(--color-fixed-ink);
+  --color-low: oklch(54.5% 0.036 270);
+  --color-low-soft: oklch(92.8% 0.011 276);
+  --color-low-ink: oklch(40.3% 0.033 270);
+  --color-danger: var(--color-critical-ink);
+  --color-danger-soft: var(--color-critical-soft);
+  --color-ok: var(--color-habit-ink);
+  --color-ok-soft: var(--color-habit-soft);
 
-  --color-secondary: #f5f5f4;
-  --color-secondary-foreground: #1c1917;
-  
-  --color-muted: #f5f5f4;
-  --color-muted-foreground: #57534e;
+  /* Both the application and the shared UI primitives use this palette. */
+  --color-background: var(--color-bg);
+  --color-foreground: var(--color-fg);
+  --color-card: var(--color-surface);
+  --color-card-foreground: var(--color-fg);
+  --color-popover: var(--color-surface);
+  --color-popover-foreground: var(--color-fg);
+  --color-primary: var(--color-accent);
+  --color-primary-foreground: var(--color-on-accent);
+  --color-accent-foreground: var(--color-on-accent);
+  --color-secondary: var(--color-sunk);
+  --color-secondary-foreground: var(--color-fg);
+  --color-muted: var(--color-sunk);
+  --color-muted-foreground: var(--color-fg-muted);
+  --color-border: var(--color-line);
+  --color-input: var(--color-surface);
+  --color-ring: var(--color-accent);
+  --color-destructive: var(--color-danger);
+  --color-destructive-foreground: var(--color-on-accent);
 
-  /* Aliasing shadcn variables to our liquid tokens */
-  --background: var(--color-bg);
-  --foreground: var(--color-fg);
-  --primary: var(--color-primary);
-  --primary-foreground: var(--color-primary-foreground);
-  --secondary: var(--color-secondary);
-  --secondary-foreground: var(--color-secondary-foreground);
-  --muted: var(--color-muted);
-  --muted-foreground: var(--color-muted-foreground);
-  --accent: var(--color-accent);
-  --accent-foreground: var(--color-on-accent);
-  --border: var(--color-line);
-
-  --color-danger: #dc2626;       /* Red 600 */
-  --color-ok: #10b981;           /* Emerald 500 */
-
-  /* Typography */
   --font-serif: var(--font-bodoni-moda), ui-serif, Georgia, serif;
   --font-sans: var(--font-jost), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, "SF Mono", monospace;
 
-  /* Shadows (Fluid & Ambient) */
-  --shadow-sm: 0 1px 2px rgba(12, 10, 9, 0.04), 0 2px 4px rgba(12, 10, 9, 0.02);
-  --shadow-md: 0 4px 12px rgba(12, 10, 9, 0.04), 0 12px 24px rgba(12, 10, 9, 0.02);
-  --shadow-lg: 0 12px 32px rgba(12, 10, 9, 0.06), 0 2px 8px rgba(12, 10, 9, 0.03);
-  --shadow-glow: 0 0 40px rgba(0, 0, 0, 0.1);
+  --text-page: 1.75rem;
+  --text-page--line-height: 1.25;
+  --text-page--letter-spacing: -0.025em;
+  --text-page--font-weight: 600;
+  --text-section: 1.25rem;
+  --text-section--line-height: 1.3;
+  --text-section--letter-spacing: -0.015em;
+  --text-section--font-weight: 600;
+  --text-body: 0.9375rem;
+  --text-body--line-height: 1.5;
+  --text-caption: 0.8125rem;
+  --text-caption--line-height: 1.4;
+
+  --spacing-group: 1.5rem;
+  --spacing-related: 0.5rem;
+
+  /* For inset surfaces use rounded-panel p-panel around rounded-panel-inner,
+     or the corresponding card / control pair. Keep these in sync with cn(). */
+  --radius-panel: 1.5rem;
+  --spacing-panel: 0.75rem;
+  --radius-panel-inner: calc(var(--radius-panel) - var(--spacing-panel));
+  --radius-card: 1rem;
+  --spacing-card: 0.5rem;
+  --radius-card-inner: calc(var(--radius-card) - var(--spacing-card));
+  --radius-control: 0.75rem;
+  --spacing-control: 0.25rem;
+  --radius-control-inner: calc(var(--radius-control) - var(--spacing-control));
+  --radius-block: 0.5rem;
+
+  --ease-feedback: cubic-bezier(0.2, 0.8, 0.25, 1);
+  --ease-spring: cubic-bezier(0.2, 0.89, 0.32, 1.15);
+  --shadow-xs: 0 1px 2px rgb(var(--depth) / 0.05);
+  --shadow-sm: 0 1px 2px rgb(var(--depth) / 0.06), 0 3px 8px rgb(var(--depth) / 0.035);
+  --shadow-md: 0 2px 5px rgb(var(--depth) / 0.06), 0 6px 16px rgb(var(--depth) / 0.07);
+  --shadow-lg: 0 3px 8px rgb(var(--depth) / 0.08), 0 14px 36px rgb(var(--depth) / 0.12);
+  --shadow-pop: 0 3px 8px rgb(var(--depth) / 0.1), 0 18px 44px rgb(var(--depth) / 0.16);
 }
 
-* {
-  border-color: var(--color-line);
+:root {
+  color-scheme: light;
+  --depth: 43 32 86;
 }
 
-html {
-  background: var(--color-bg);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  overflow-x: clip;
+:root.dark {
+  color-scheme: dark;
+  --depth: 2 3 10;
+  --color-bg: oklch(19.5% 0.019 275);
+  --color-surface: oklch(24.5% 0.021 276);
+  --color-sidebar: oklch(22% 0.025 282);
+  --color-sunk: oklch(28% 0.024 278);
+  --color-fg: oklch(93% 0.01 276);
+  --color-fg-muted: oklch(78.5% 0.02 276);
+  --color-fg-subtle: oklch(73% 0.022 276);
+  --color-line: oklch(34% 0.023 278);
+  --color-line-strong: oklch(56% 0.03 278);
+
+  --color-accent: oklch(76.3% 0.13 295);
+  --color-accent-hover: oklch(81% 0.1 295);
+  --color-on-accent: oklch(20% 0.04 284);
+
+  --color-task: oklch(75.5% 0.14 66);
+  --color-task-soft: oklch(31.2% 0.055 58);
+  --color-task-ink: oklch(86.8% 0.089 74);
+  --color-focus: oklch(75.2% 0.14 306);
+  --color-focus-soft: oklch(32.5% 0.078 302);
+  --color-focus-ink: oklch(86.8% 0.08 306);
+  --color-habit: oklch(74.8% 0.125 178);
+  --color-habit-soft: oklch(31% 0.051 185);
+  --color-habit-ink: oklch(86% 0.10 178);
+  --color-meeting: oklch(75.8% 0.14 354);
+  --color-meeting-soft: oklch(31.7% 0.069 354);
+  --color-meeting-ink: oklch(85.6% 0.086 355);
+  --color-buffer: oklch(74.5% 0.112 142);
+  --color-buffer-soft: oklch(31.3% 0.044 142);
+  --color-buffer-ink: oklch(85% 0.1 143);
+  --color-fixed: oklch(75.2% 0.121 256);
+  --color-fixed-soft: oklch(30.7% 0.07 258);
+  --color-fixed-ink: oklch(85.8% 0.065 256);
+  --color-ai-soft: oklch(31.7% 0.074 290);
+  --color-ai-ink: oklch(85% 0.078 293);
+  --color-critical: oklch(75.1% 0.15 20);
+  --color-critical-soft: oklch(31% 0.069 20);
+  --color-critical-ink: oklch(85.6% 0.076 20);
+  --color-low: oklch(74.8% 0.046 270);
+  --color-low-soft: oklch(31.8% 0.032 270);
+  --color-low-ink: oklch(85.2% 0.026 270);
 }
 
-body {
-  background: var(--color-bg);
-  color: var(--color-fg);
-  font-family: var(--font-sans);
-  font-size: 16px;
-  line-height: 1.6;
+@media (prefers-contrast: more) {
+  :root, :root.dark {
+    --color-fg-subtle: var(--color-fg);
+    --color-fg-muted: var(--color-fg);
+    --color-line: var(--color-low);
+    --color-line-strong: var(--color-low-ink);
+  }
 }
 
-h1, h2, h3, h4, .font-serif {
-  font-family: var(--font-serif);
-  letter-spacing: -0.01em;
-  text-wrap: balance;
+@layer base {
+  *, ::before, ::after { border-color: var(--color-line); }
+
+  html {
+    background: var(--color-bg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  /* Keyboard focus and event stepping must clear the fixed mobile nav. */
+  @media (width < 64rem) {
+    html:has(.workspace) { scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
+  }
+
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    line-height: 1.55;
+  }
+
+  /* The display face is opt-in. App headings, controls and values share the
+     same baseline, including in portals outside the workspace. */
+  :is(h1, h2, h3, h4) {
+    font-family: var(--font-sans);
+    letter-spacing: var(--text-section--letter-spacing);
+    line-height: var(--text-section--line-height);
+    text-wrap: balance;
+  }
+
+  :where(.workspace) h1 {
+    font-size: var(--text-page);
+    line-height: var(--text-page--line-height);
+    letter-spacing: var(--text-page--letter-spacing);
+    font-weight: var(--text-page--font-weight);
+  }
+
+  :where(h1, h2, h3, h4, p, figcaption, dd, blockquote, [role="alert"], [role="status"]) {
+    overflow-wrap: anywhere;
+  }
+  :where(p, li, figcaption, dd, blockquote) { text-wrap: pretty; }
+
+  /* Jost includes a tabular numeral set. Leave monospace to code and keys. */
+  :where(.workspace, dialog, [role="dialog"], time, input[type="number"], input[type="time"], input[type="date"]) {
+    font-variant-numeric: tabular-nums;
+  }
+
+  :where(svg.lucide[stroke-width="2"]) {
+    stroke-width: 1.85;
+  }
+
+  :where(button:enabled, [role="button"]:not([aria-disabled="true"]), select:enabled) {
+    cursor: pointer;
+  }
+  button[aria-busy="true"] { cursor: progress; }
+  :where(input, textarea, select) {
+    accent-color: var(--color-accent);
+    caret-color: var(--color-accent);
+  }
+  :where(input, textarea)::placeholder { color: var(--color-fg-subtle); }
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 3px;
+  }
+  ::selection {
+    background: var(--color-ai-soft);
+    color: var(--color-ai-ink);
+  }
 }
 
-p, li, blockquote {
-  text-wrap: pretty;
-}
+.tabular { font-variant-numeric: tabular-nums; }
 
-.tabular {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
+@media (prefers-reduced-motion: no-preference) {
+  @layer base {
+    :where(input, textarea, select) {
+      transition: border-color 140ms var(--ease-feedback), box-shadow 140ms var(--ease-feedback);
+    }
 
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-
-::selection {
-  background: rgba(0, 0, 0, 0.1);
-  color: var(--color-fg);
-}
-
-/* Liquid Glass Utilities */
-.liquid-glass {
-  background: rgba(255, 255, 255, 0.65);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.8);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6),
-              0 8px 32px rgba(12, 10, 9, 0.04);
-}
-
-.liquid-card {
-  background: rgba(255, 255, 255, 0.85);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.9);
-  box-shadow: 0 4px 24px rgba(12, 10, 9, 0.03);
-  transition: all 400ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.liquid-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 12px 32px rgba(12, 10, 9, 0.06);
-}
-
-/* Scrolling */
-.scroll-mask-y {
-  mask-image: linear-gradient(to bottom, black 85%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, black 85%, transparent 100%);
+    /* Announce validation results and pending requests in place. Avoid
+       animating layout or delaying keyboard focus when a message arrives. */
+    :where([role="alert"], p[role="status"]) {
+      transition: opacity 140ms var(--ease-feedback);
+      @starting-style { opacity: 0; }
+    }
+  }
 }
 
 .scroll-mask-x {
   mask-image: linear-gradient(to right, black 90%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to right, black 90%, transparent 100%);
 }
-
 .scroll-x {
   overflow-x: auto;
   scrollbar-width: none;
 }
 .scroll-x::-webkit-scrollbar { display: none; }
 
-/* Fluid Animations */
-.ease-fluid {
-  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-@keyframes marquee {
-  from { transform: translateX(0); }
-  to { transform: translateX(calc(-100% - var(--gap))); }
-}
-@keyframes marquee-vertical {
-  from { transform: translateY(0); }
-  to { transform: translateY(calc(-100% - var(--gap))); }
-}
-.animate-marquee {
-  animation: marquee var(--duration) linear infinite;
-}
-.animate-marquee-vertical {
-  animation: marquee-vertical var(--duration) linear infinite;
-}
-
-@keyframes liquid-rise {
-  from { opacity: 0; transform: translateY(12px) scale(0.98); filter: blur(4px); }
-  to   { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
-}
-.rise { animation: liquid-rise 600ms cubic-bezier(0.23, 1, 0.32, 1) both; }
-
-@keyframes fluid-blob {
-  0% { transform: translate(0, 0) scale(1) rotate(0deg); }
-  33% { transform: translate(40px, -60px) scale(1.1) rotate(120deg); }
-  66% { transform: translate(-30px, 30px) scale(0.9) rotate(240deg); }
-  100% { transform: translate(0, 0) scale(1) rotate(360deg); }
-}
-.animate-blob {
-  animation: fluid-blob 12s infinite cubic-bezier(0.45, 0, 0.55, 1);
-}
-.animation-delay-2000 { animation-delay: 2s; }
-.animation-delay-4000 { animation-delay: 4s; }
-
-/* Dialog Animation */
-@starting-style {
-  dialog[open] {
-    opacity: 0;
-    transform: scale(0.95) translateY(10px);
-    filter: blur(4px);
-  }
-}
-dialog {
-  transition: all 400ms cubic-bezier(0.23, 1, 0.32, 1);
-  transition-behavior: allow-discrete;
-}
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
+    animation-delay: 0s !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    transition-delay: 0s !important;
     transition-duration: 0.01ms !important;
-    filter: none !important;
+    scroll-behavior: auto !important;
   }
 }
 
+/* A single painting per theme. The grain tiles at its intrinsic resolution,
+   independent of the size of the scene. Keep image layers away from forms. */
 :root {
-  --hu-font-geist: var(--font-geist);
-  --hu-font-jetbrains: var(--font-jetbrains-mono);
-  --radius: 8px;
-  --card-radius: 10px;
-  --hu-background: 0, 0%, 100%;
-  --hu-foreground: 0, 0%, 14%;
-  --hu-card: 0, 0%, 99%;
-  --hu-card-foreground: 0, 0%, 14%;
-  --hu-primary: 235, 100%, 60%;
-  --hu-primary-foreground: 0, 0%, 98%;
-  --hu-secondary: 0, 0%, 97%;
-  --hu-secondary-foreground: 0, 0%, 20%;
-  --hu-muted: 0, 0%, 97%;
-  --hu-muted-foreground: 0, 0%, 56%;
-  --hu-accent: 0, 0%, 96%;
-  --hu-accent-foreground: 0, 0%, 20%;
-  --hu-destructive: 9, 96%, 47%;
-  --hu-destructive-foreground: 0, 0%, 98%;
-  --hu-border: 0, 0%, 92%;
-  --hu-input: 0, 0%, 100%;
-  --hu-ring: 0, 0%, 71%;
-  --color-fd-background: hsl(var(--hu-background));
-  --color-fd-card: hsl(var(--hu-background));
+  --landscape: url("/art/sunrise.webp");
+  --grain: url("/art/grain.svg");
+  --paper: 251 248 242;
+}
+:root.dark {
+  --landscape: url("/art/nocturne.webp");
+  --paper: 23 24 42;
 }
 
-.dark {
-  --hu-background: 0, 0%, 7%;
-  --hu-foreground: 0, 0%, 100%;
-  --hu-card: 0, 0%, 9%;
-  --hu-card-foreground: 0, 0%, 100%;
-  --hu-primary: 235, 100%, 60%;
-  --hu-primary-foreground: 0, 0%, 98%;
-  --hu-secondary: 0, 0%, 15%;
-  --hu-secondary-foreground: 0, 0%, 100%;
-  --hu-muted: 0, 0%, 15%;
-  --hu-muted-foreground: 0, 0%, 71%;
-  --hu-accent: 0, 0%, 15%;
-  --hu-accent-foreground: 0, 0%, 100%;
-  --hu-destructive: 0, 84%, 50%;
-  --hu-destructive-foreground: 0, 0%, 98%;
-  --hu-border: 0, 0%, 100%, 10%;
-  --hu-input: 0, 0%, 100%, 5%;
-  --hu-ring: 0, 0%, 56%;
-  --color-fd-background: hsl(var(--hu-background));
-  --color-fd-card: hsl(var(--hu-background));
+@layer components {
+  .painting {
+    background-color: rgb(var(--paper));
+    background-image: var(--grain), linear-gradient(145deg, rgb(var(--paper) / .22), transparent), var(--landscape);
+    background-size: 156px, cover, cover;
+    background-position: center;
+  }
+
+  .studio {
+    position: relative;
+    isolation: isolate;
+    background-color: var(--color-bg);
+  }
+  .studio::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    inset: 0 0 auto;
+    height: min(32rem, 66dvh);
+    background:
+      linear-gradient(to bottom, transparent 12%, var(--color-bg) 99%),
+      var(--grain),
+      linear-gradient(100deg, rgb(var(--paper) / .96) 5%, rgb(var(--paper) / .85) 40%, rgb(var(--paper) / .42) 96%),
+      var(--landscape) right 41% / cover;
+  }
+
+  .painted-rail {
+    background:
+      linear-gradient(to bottom, var(--color-sidebar) 41%, rgb(var(--paper) / .94) 53%, rgb(var(--paper) / .08) 77%, rgb(var(--paper) / .98) 98%),
+      var(--grain), var(--landscape) 13% bottom / auto 60% no-repeat,
+      var(--color-sidebar);
+  }
+
+  /* Short windows need room for navigation all the way to the bottom. */
+  @media (height < 716px) {
+    .painted-rail {
+      background: linear-gradient(rgb(var(--paper) / .9), rgb(var(--paper) / .82)),
+                  var(--grain), var(--landscape) 18% center / cover;
+    }
+  }
+  @media (width < 64rem) {
+    .studio::before {
+      height: 24rem;
+      background:
+        linear-gradient(to bottom, transparent 20%, var(--color-bg) 100%),
+        var(--grain),
+        linear-gradient(105deg, rgb(var(--paper) / .96) 20%, rgb(var(--paper) / .77) 64%, rgb(var(--paper) / .27)),
+        var(--landscape) 84% 40% / cover;
+    }
+  }
+  @media (prefers-contrast: more), (forced-colors: active) {
+    .studio::before, .painted-rail { background: var(--color-bg); }
+  }
 }

@@ -1,25 +1,36 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Grid } from "@/app/components/Grid";
-import { Glyph, KIND_LABEL } from "@/app/components/Glyph";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Lock, X } from "lucide-react";
+import { motion } from "framer-motion";
+import { CalendarViews, dateKey, shiftDay } from "@/components/ui/calendar-views";
+import type { Event } from "@/components/ui/event-manager";
+import { Glyph } from "@/app/components/Glyph";
 import { Shell } from "@/app/components/Shell";
 import { Skeleton } from "@/app/components/Skeleton";
-import { api, formatDuration, minutesBetween, type IntentKind, type Plan } from "@/app/lib/api";
-import { ArrowRight } from "lucide-react";
+import { api, formatDuration, type Plan } from "@/app/lib/api";
+import { blocksToEvents, busyToEvents, tone } from "@/app/lib/calendarEvents";
+import { DayRing } from "./DayRing";
 
-function dayKey(iso: string): string {
-  return new Date(iso).toDateString();
-}
+const clock = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
 
-/** Live "today" view: a single-day timeline with a moving now-line, plus
- *  what's in progress and what's next. Complements Planner (week grid) and
- *  Analytics (aggregate stats) rather than duplicating either. */
 export default function TimePage() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [now, setNow] = useState(() => new Date());
+  const timeline = useRef<HTMLElement>(null);
+  const [now, setNow] = useState<Date | null>(null);
+
+  function closeDetails() {
+    // The close control unmounts with the details. Move focus before removing
+    // it, even when the event was opened with a pointer on a touch screen.
+    const event = timeline.current?.querySelector<HTMLButtonElement>('[data-calendar-event][aria-pressed="true"]');
+    setSelected(null);
+    if (event) {
+      event.focus({ preventScroll: true });
+      requestAnimationFrame(() => event.scrollIntoView({ block: "nearest" }));
+    }
+  }
 
   const load = useCallback(async () => {
     try {
@@ -30,146 +41,105 @@ export default function TimePage() {
     }
   }, []);
 
+  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
+    let timer: number;
+    function tick() {
+      window.clearTimeout(timer);
+      const local = new Date();
+      setNow(local);
+      timer = window.setTimeout(tick, 60_000 - local.getTime() % 60_000);
+    }
+    tick();
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, []);
 
-  // `now` (not a frozen mount-time snapshot) so the day key rolls over if the
-  // tab is left open past midnight instead of filtering forever for a stale day.
-  const todayKey = now.toDateString();
-
-  const todaysBlocks = useMemo(
-    () => {
-      if (!plan) return [];
-      // Fixed and weekly events are stored alongside imported commitments.
-      // Include them so the cards agree with the visible calendar.
-      const reserved = plan.busy.map((event) => ({
-        title: event.label || "Busy",
-        start: event.start,
-        end: event.end,
-        kind: event.fixed ? "focus" as const : "meeting" as const,
-        priority: 3,
-      }));
-      return [...plan.blocks, ...reserved].filter((b) => dayKey(b.start) === todayKey);
-    },
-    [plan, todayKey],
-  );
-
-  // Blocks come back with the server's local UTC offset (e.g. `-05:00`), not
-  // necessarily `Z` — comparing those strings against now.toISOString()
-  // (always `Z`) lexicographically does not agree with chronological order.
-  // Parse both sides to epoch ms instead.
-  const nowMs = now.getTime();
-  const current = todaysBlocks.find((b) => Date.parse(b.start) <= nowMs && nowMs < Date.parse(b.end));
-  const next = todaysBlocks
-    .filter((b) => Date.parse(b.start) > nowMs)
-    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0];
+  const events = useMemo(() => {
+    if (!plan || !now) return [];
+    const start = shiftDay(now, 0);
+    const end = shiftDay(now, 1);
+    return [...blocksToEvents(plan.blocks), ...busyToEvents(plan.busy)]
+      .filter(e => e.startTime < end && e.endTime > start)
+      .sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+  }, [plan, now]);
+  const current = events.find(e => now && e.startTime <= now && now < e.endTime);
+  const next = events.find(e => now && e.startTime > now);
+  const detail = events.find(e => e.id === selected);
+  const tracker = detail?.kind && ["Linear", "GitHub", "Todoist"].filter(name => detail.title.toLowerCase().includes(name.toLowerCase()));
 
   return (
     <Shell onPlanChange={load}>
-      <main className="mx-auto max-w-[1440px] px-6 py-8">
-        <header className="mb-7 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[28px] font-bold text-fg">Time</h1>
-            <p className="mt-1 text-[13.5px] text-fg-muted">
-              {now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}
-            </p>
-          </div>
-          <div className="tabular text-[32px] font-semibold leading-none text-fg">
-            {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}
-          </div>
+      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-7 sm:py-7">
+        <header className="mb-5">
+          <h1 className="text-[28px] font-semibold tracking-tight text-fg">Time</h1>
+          <p className="min-h-5 text-sm text-fg-muted">{now?.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}</p>
         </header>
-
         {error && (
-          <div className="mb-6 rounded-card border border-red-200 bg-red-50/70 p-4 text-[13.5px] text-danger shadow-xs">
-            {error}
+          <div role="alert" className="mb-6 rounded-xl border border-critical/25 bg-danger-soft p-4 text-sm text-danger">
+            {error} <button type="button" onClick={load} className="ml-2 underline">Reload schedule</button>
           </div>
         )}
-
-        <div className="mb-7 grid gap-4 sm:grid-cols-2">
-          <StatusCard
-            label="Right now"
-            block={current}
-            empty="Nothing scheduled — this time is open."
-            loading={!plan}
-          />
-          <StatusCard
-            label="Up next"
-            block={next}
-            empty="Nothing else scheduled for today."
-            untilNow={now}
-            loading={!plan}
-          />
-        </div>
-
-        <Grid
-          days={[now]}
-          blocks={plan?.blocks ?? []}
-          busy={plan?.busy ?? []}
-          selected={selected}
-          onSelect={setSelected}
-        />
+        {now && plan ? (
+          <div className="grid items-start gap-5 md:grid-cols-[minmax(260px,32%)_minmax(0,1fr)]">
+            <section className="flex flex-wrap items-center gap-2 rounded-panel border border-line bg-surface p-panel shadow-md md:flex-col">
+              <DayRing now={now} events={events} selected={selected} />
+              <div className="grid min-w-0 flex-1 basis-36 gap-2 md:w-full md:basis-auto">
+                <Status label="Right now" event={current} empty="This time is open." />
+                <Status label="Up next" event={next} empty="Nothing else scheduled for today." now={now} />
+              </div>
+            </section>
+            <section ref={timeline} className="min-w-0 overflow-hidden rounded-panel border border-line bg-surface shadow-md"
+              aria-label="Today's timeline" onKeyDown={e => {
+                if (detail && e.key === "Escape" && !e.defaultPrevented) closeDetails();
+              }}>
+              {detail && (
+                <motion.div key={detail.id} initial={{opacity:0}} animate={{opacity:1}} transition={{duration:.14}}
+                  role="status" className="flex items-center justify-between gap-2 border-b border-line bg-sunk px-4 py-2 text-sm">
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <div className="font-semibold">{detail.title}</div>
+                    <p className="text-fg-muted">
+                      {[clock.format(detail.startTime) + " – " + clock.format(detail.endTime), detail.description, ...detail.tags ?? [], ...tracker ?? []].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  <button aria-label="Close event details" className="grid size-11 shrink-0 place-items-center rounded-lg hover:bg-surface" onClick={closeDetails}><X size={17} /></button>
+                </motion.div>
+              )}
+              <CalendarViews key={dateKey(now)} view="day" currentDate={now} now={now} events={events}
+                selectedId={selected} onEventClick={event => setSelected(selected === event.id ? null : event.id)} />
+            </section>
+          </div>
+        ) : !error && (
+          <div role="status" className="grid gap-5 md:grid-cols-[minmax(260px,32%)_minmax(0,1fr)]">
+            <span className="sr-only">Loading today’s schedule…</span>
+            <Skeleton className="h-44 rounded-panel md:h-[26rem]" />
+            <Skeleton className="h-[60vh] rounded-panel" />
+          </div>
+        )}
       </main>
     </Shell>
   );
 }
 
-function StatusCard({
-  label,
-  block,
-  empty,
-  untilNow,
-  loading = false,
-}: {
-  label: string;
-  block: { title: string; kind: IntentKind; priority: number; start: string; end: string } | undefined;
-  empty: string;
-  untilNow?: Date;
-  loading?: boolean;
-}) {
+function Status({ label, event, empty, now }: { label: string; event?: Event; empty: string; now?: Date }) {
+  const color = event ? tone(event) : "ai";
   return (
-    <div className="rounded-card border border-black/[0.08] bg-surface p-5 shadow-sm">
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">{label}</div>
-      {loading ? (
-        <div aria-hidden className="mt-2 flex items-center gap-2.5">
-          <Skeleton className="h-8 w-8 shrink-0 rounded-full" />
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <Skeleton className="h-4 w-2/5" />
-            <Skeleton className="h-3 w-3/5" />
-          </div>
-        </div>
-      ) : block ? (
-        <div className="mt-2 flex items-center gap-2.5">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sunk text-fg">
-            <Glyph kind={block.kind} size={15} />
-          </span>
-          <div className="min-w-0">
-            <div className="truncate text-[15px] font-semibold text-fg">{block.title}</div>
-            <div className="tabular mt-0.5 flex items-center gap-1.5 text-[12px] text-fg-muted">
-              <span>{KIND_LABEL[block.kind]}</span>
-              <span>·</span>
-              <span>
-                {new Date(block.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-                <ArrowRight size={10} className="mx-1 inline align-middle" />
-                {new Date(block.end).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-              </span>
-              {untilNow && (
-                <>
-                  <span>·</span>
-                  <span>in {formatDuration(minutesBetween(untilNow.toISOString(), block.start))}</span>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : (
-        <p className="mt-2.5 text-[13.5px] text-fg-muted">{empty}</p>
-      )}
+    <div className="min-w-0 rounded-panel-inner p-3 md:p-4" style={{background: `var(--color-${color}-soft)`, color: `var(--color-${color}-ink)`}}>
+      <h2 className="flex items-center gap-2 text-caption font-semibold">
+        {event?.kind ? <Glyph kind={event.kind} /> : event ? <Lock size={14} /> : null}{label}
+      </h2>
+      {event ? (
+        <>
+          <p className="mt-1 text-lg font-semibold leading-tight [overflow-wrap:anywhere]">{event.title}</p>
+          <p className="mt-1 text-[13px] tabular-nums">
+            <span className="inline-block">{clock.format(event.startTime)} – {clock.format(event.endTime)}</span>
+            {now && <span className="block">In {formatDuration(Math.ceil((event.startTime.getTime() - now.getTime()) / 60000))}</span>}
+          </p>
+        </>
+      ) : <p className="mt-1 text-sm">{empty}</p>}
     </div>
   );
 }

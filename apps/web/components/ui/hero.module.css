@@ -1,0 +1,35 @@
+.hero {
+  isolation: isolate;
+  position: relative;
+}
+
+/* The canvas begins behind the navigation and ends beneath the preview. */
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: -5rem 0 auto;
+  height: min(100%, 72vw + 9rem);
+  min-height: 45rem;
+  z-index: -1;
+  background:
+    linear-gradient(to bottom, rgb(var(--paper) / .85), transparent 15%, transparent 66%, var(--color-bg) 100%),
+    var(--grain),
+    radial-gradient(ellipse 57% 43% at 50% 19%, rgb(var(--paper) / .98), rgb(var(--paper) / .85) 52%, transparent 100%),
+    var(--landscape) center 60% / cover no-repeat;
+}
+
+@media (max-width: 850px) {
+  .hero::before {
+    background:
+      linear-gradient(to bottom, rgb(var(--paper) / .91), rgb(var(--paper) / .78) 42%, transparent 72%, var(--color-bg)),
+      var(--grain), var(--landscape) 37% center / cover;
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .hero::before { background: var(--color-bg); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .capture { animation: reveal 220ms ease-out; }
+  @keyframes reveal { from { opacity: .4; transform: translateY(4px); } }
+}

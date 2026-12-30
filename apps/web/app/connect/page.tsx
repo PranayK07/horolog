@@ -1,26 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { control, pageTitle, PendingIcon, primary } from "@/app/components/IntentControls";
+import { Skeleton } from "@/app/components/Skeleton";
 import { Shell } from "@/app/components/Shell";
 import { api, calendarPush, connections, sync, type Plan, type Provider } from "@/app/lib/api";
+import { motion, useReducedMotion } from "framer-motion";
 import {
-  AlertCircle,
-  Calendar,
-  Check,
-  CheckCircle2,
-  Copy,
-  Download,
-  Server,
-  Unplug,
-  UploadCloud,
+  AlertCircle, ArrowUpRight, Calendar, Check, CheckCircle2,
+  ChevronsUp, CircleSlash2, Copy, Diamond, Download, GitPullRequest,
+  ListChecks, Notebook, Server, Unplug, UploadCloud, type LucideIcon,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+const panel = "min-w-0 rounded-2xl border border-line bg-surface p-4 shadow-sm sm:p-6";
+const field = cn(control, "font-normal placeholder:text-sm");
+const action = cn(primary, "min-h-11 shrink-0 px-4 text-sm disabled:bg-sunk disabled:text-fg-muted");
+const secondary = "inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-line bg-surface px-3 text-sm font-semibold transition-colors hover:border-accent/50 hover:bg-ai-soft hover:text-ai-ink disabled:opacity-60";
+const iconAction = "grid size-11 shrink-0 place-items-center rounded-xl border border-line bg-surface text-fg-muted transition-colors disabled:opacity-60";
 
 type Result =
   | { ok: true; count: number; label: string; kind?: "sync" | "push" }
   | { ok: false; message: string }
   | null;
 
-const CALENDAR_PROVIDERS: { id: Provider; label: string; icon: React.ReactNode }[] = [
+const CALENDAR_PROVIDERS: { id: "google" | "outlook"; label: string; icon: React.ReactNode }[] = [
   {
     id: "google",
     label: "Google Calendar",
@@ -50,7 +54,7 @@ const CALENDAR_PROVIDERS: { id: Provider; label: string; icon: React.ReactNode }
 const TRACKER_PROVIDERS: {
   id: Provider;
   label: string;
-  className: string;
+  icon: LucideIcon;
   /** No OAuth app exists for this provider (see integrations/<id>.py's
    *  docstring for why) — render the paste-a-credential input only, never
    *  the OAuth "Connect" button, which would point at a route that doesn't
@@ -58,37 +62,34 @@ const TRACKER_PROVIDERS: {
   keyOnly?: boolean;
   placeholder?: string;
 }[] = [
-  { id: "linear", label: "Linear", className: "bg-[#5e6ad2] hover:bg-[#4b55a8] text-white" },
-  {
-    id: "todoist",
-    label: "Todoist",
-    className: "border border-red-200 bg-red-50/40 hover:bg-red-50 text-[#e44332]",
-  },
-  { id: "github", label: "GitHub (public issues)", className: "bg-slate-900 hover:bg-slate-800 text-white" },
+  { id: "linear", label: "Linear", icon: CircleSlash2 },
+  { id: "todoist", label: "Todoist", icon: ListChecks },
+  { id: "github", label: "GitHub (public issues)", icon: GitPullRequest },
   {
     id: "notion",
     label: "Notion",
-    className: "bg-black hover:bg-neutral-800 text-white",
+    icon: Notebook,
     keyOnly: true,
     placeholder: "database_id:integration_token",
   },
   {
     id: "clickup",
     label: "ClickUp",
-    className: "bg-[#7b68ee] hover:bg-[#6a58d6] text-white",
+    icon: ChevronsUp,
     keyOnly: true,
     placeholder: "team_id:api_token",
   },
   {
     id: "jira",
     label: "Jira",
-    className: "bg-[#0052cc] hover:bg-[#0047b3] text-white",
+    icon: Diamond,
     keyOnly: true,
     placeholder: "site:email:api_token",
   },
 ];
 
 export default function Connect() {
+  const reduced = useReducedMotion();
   const [google, setGoogle] = useState<{
     enabled: boolean; authorized: boolean; minutes: number; pending: number;
   } | null>(null);
@@ -262,36 +263,54 @@ export default function Connect() {
     return acc;
   }, {});
 
+  const sourceCount = Object.keys(bySource).length;
+
+  function disconnectButton(id: Provider, label: string) {
+    return (
+      <button type="button" onClick={() => disconnect(id)} disabled={pending !== null}
+        aria-label={`Disconnect ${label}`} title={`Disconnect ${label}`}
+        className={cn(iconAction, "hover:bg-danger-soft hover:text-danger")}>
+        <Unplug size={17} aria-hidden />
+      </button>
+    );
+  }
+
   return (
     <Shell onPlanChange={load}>
-      <main className="mx-auto max-w-[800px] space-y-6 px-6 py-8">
-        <header className="mb-4">
-          <h1 className="text-[28px] font-bold text-fg">Calendars & Sync</h1>
-          <p className="mt-1 text-[13.5px] font-medium text-fg-muted">
-            {mirrored} {mirrored === 1 ? "event" : "events"} mirrored across{" "}
-            {Object.keys(bySource).length || 0} active sources.
-          </p>
+      <main className="@container mx-auto max-w-[1340px] space-y-5 px-4 py-5 text-fg sm:px-7 sm:py-7">
+        <header className="mb-6">
+          <h1 className={pageTitle}>Calendars &amp; sync</h1>
+          {plan ? (
+            <p className="mt-1 text-[15px] text-fg-muted tabular-nums">
+              {mirrored > 0
+                ? `${mirrored} ${mirrored === 1 ? "event" : "events"} synced from ${sourceCount} ${sourceCount === 1 ? "source" : "sources"}`
+                : "No external events synced yet"}
+            </p>
+          ) : !loadError && <Skeleton className="mt-1 h-6 w-52" />}
         </header>
 
         {loadError && (
-          <div className="flex items-center gap-2.5 rounded-card border border-red-200 bg-red-50 p-4 text-[13.5px] font-medium text-danger shadow-sm">
-            <AlertCircle size={18} className="shrink-0" />
+          <div role="alert" className="flex items-center gap-2.5 rounded-2xl bg-danger-soft p-4 text-sm font-medium text-danger [overflow-wrap:anywhere]">
+            <AlertCircle size={18} className="shrink-0" aria-hidden />
             <span>{loadError} — sync status below may be stale.</span>
           </div>
         )}
 
         {result && (
-          <div
-            className={`flex items-center gap-2.5 rounded-card border p-4 text-[13.5px] font-medium shadow-sm ${
-              result.ok
-                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : "border-red-200 bg-red-50 text-danger"
-            }`}
+          <motion.div
+            role={result.ok ? "status" : "alert"}
+            initial={reduced ? false : { y: -6 }}
+            animate={{ y: 0 }}
+            transition={{ type: "spring", stiffness: 440, damping: 30 }}
+            className={cn(
+              "sticky top-2 z-10 flex max-h-[30dvh] items-center gap-2.5 overflow-y-auto rounded-2xl p-4 text-sm font-medium shadow-sm [overflow-wrap:anywhere]",
+              result.ok ? "bg-ok-soft text-ok" : "bg-danger-soft text-danger",
+            )}
           >
             {result.ok ? (
-              <CheckCircle2 size={18} className="shrink-0 text-emerald-600" />
+              <CheckCircle2 size={18} className="shrink-0" aria-hidden />
             ) : (
-              <AlertCircle size={18} className="shrink-0" />
+              <AlertCircle size={18} className="shrink-0" aria-hidden />
             )}
             <span>
               {result.ok
@@ -300,250 +319,240 @@ export default function Connect() {
                   : `Synced ${result.count} ${result.label}. Your plan has been rebuilt around them.`
                 : result.message}
             </span>
-          </div>
+          </motion.div>
         )}
 
-        {/* Calendars — OAuth, or paste an ICS/CalDAV address directly */}
-        <section className="space-y-5 overflow-hidden rounded-card border border-black/[0.08] bg-surface p-6 shadow-sm">
-          <div>
-            <h2 className="text-[15px] font-bold text-fg">Connect a calendar</h2>
-            <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
-              Google reads your primary calendar. When two-way sync is on, Horolog saves
-              your events to a separate calendar called Horolog.
-            </p>
-          </div>
-
-          <div className="flex flex-col gap-3">
-            {CALENDAR_PROVIDERS.map((p) => {
-              const isConnected = connected[p.id];
-              return (
-                <div key={p.id} className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => (isConnected ? runSync(p.id) : (window.location.href = `/api/auth/${p.id}`))}
-                    disabled={pending !== null}
-                    className="flex h-11 flex-1 items-center justify-center gap-3 rounded-xl border border-black/[0.08] bg-white px-4 text-[13.5px] font-semibold text-stone-700 shadow-sm transition-all hover:bg-stone-50 disabled:opacity-50"
-                  >
-                    {p.icon}
-                    <span>
-                      {pending === p.id
-                        ? "Working…"
-                        : isConnected
-                          ? `Re-sync ${p.label}`
-                          : `Connect ${p.label}`}
-                    </span>
-                    {isConnected && <CheckCircle2 size={15} className="text-emerald-600" />}
-                  </button>
-                  {isConnected && (
-                    <button
-                      type="button"
-                      onClick={() => pushCalendar(p.id as "google" | "outlook")}
-                      disabled={pending !== null}
-                      aria-label={`Push the plan to ${p.label}`}
-                      title={`Sync scheduled blocks with the Horolog calendar on ${p.label}`}
-                      className="flex h-11 w-11 items-center justify-center rounded-xl border border-black/[0.08] bg-white text-fg-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
-                    >
-                      {pending === `push-${p.id}` ? (
-                        <span className="tabular text-[10px] font-semibold">…</span>
-                      ) : (
-                        <UploadCloud size={15} />
+        <div className="grid gap-5 @min-[54rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+          <section className={cn(panel, "@container/calendar flex flex-col justify-between gap-5")}>
+            <div>
+              <h2 className="text-xl font-semibold tracking-tight">Connect a calendar</h2>
+              <p className="mt-1.5 text-[15px] leading-relaxed text-fg-muted">
+                Horolog reads your primary Google calendar. Two-way sync saves events to a separate Horolog calendar.
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              {CALENDAR_PROVIDERS.map((p) => {
+                const isConnected = connected[p.id];
+                return (
+                  <div key={p.id}>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => (isConnected ? runSync(p.id) : (window.location.href = `/api/auth/${p.id}`))}
+                        disabled={pending !== null}
+                        className={cn(
+                          secondary, "min-h-12 min-w-0 flex-1 justify-start gap-3 py-2 text-left",
+                          !isConnected && p.id === "google" && "border-accent/40 bg-ai-soft text-ai-ink enabled:hover:border-accent",
+                        )}
+                      >
+                        <span aria-hidden>{p.icon}</span>
+                        <span className="grow">
+                          {pending === p.id
+                            ? "Working…"
+                            : isConnected
+                              ? `Re-sync ${p.label}`
+                              : `Connect ${p.label}`}
+                        </span>
+                        {pending === p.id ? <PendingIcon /> : isConnected
+                          ? <CheckCircle2 size={17} className="shrink-0 text-ok" aria-hidden />
+                          : <ArrowUpRight size={17} className="shrink-0 text-fg-muted" aria-hidden />}
+                      </button>
+                      {isConnected && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => pushCalendar(p.id)}
+                            disabled={pending !== null}
+                            aria-label={`Push the plan to ${p.label}`}
+                            title={`Sync scheduled blocks with the Horolog calendar on ${p.label}`}
+                            className={cn(iconAction, "hover:bg-ai-soft hover:text-ai-ink")}
+                          >
+                            {pending === `push-${p.id}`
+                              ? <PendingIcon />
+                              : <UploadCloud size={17} aria-hidden />}
+                          </button>
+                          {disconnectButton(p.id, p.label)}
+                        </>
                       )}
-                    </button>
-                  )}
-                  {isConnected && (
-                    <button
-                      type="button"
-                      onClick={() => disconnect(p.id)}
-                      disabled={pending !== null}
-                      aria-label={`Disconnect ${p.label}`}
-                      title={`Disconnect ${p.label}`}
-                      className="flex h-11 w-11 items-center justify-center rounded-xl border border-black/[0.08] bg-white text-fg-muted transition-colors hover:border-red-200 hover:text-danger disabled:opacity-50"
-                    >
-                      <Unplug size={15} />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            {google && connected.google && (
-              <div className="rounded-xl border border-black/10 bg-sunk p-4 text-[13px] text-fg">
-                <strong>{google.enabled && google.authorized ? "Google two-way sync on" : "Google read-only access"}</strong>
-                <p className="mt-1 text-fg-muted">
-                  {google.enabled && google.authorized
-                    ? `Direct events sync on save. Google changes refresh every ${google.minutes} minutes or when you re-sync.`
-                    : google.enabled ? "Allow Horolog to manage calendars it creates. Your primary calendar stays read-only." : "Writing to Google is disabled."}
-                </p>
-                {google.enabled && google.pending > 0 && <p className="mt-1">{google.pending} pending Google changes</p>}
-                {google.enabled && (
-                  <a className="mt-2 inline-block font-semibold underline" href="/api/auth/google">
-                    {google.authorized ? "Renew Google access" : "Enable Google two-way sync"}
-                  </a>
-                )}
+                    </div>
+                    {p.id === "google" && google && isConnected && (
+                      <div className={cn("mt-2.5 rounded-xl p-4 text-sm tabular-nums", google.enabled && google.authorized ? "bg-ok-soft text-ok" : "bg-task-soft text-task-ink")}>
+                        <strong className="font-semibold">{google.enabled && google.authorized ? "Google two-way sync on" : "Google read-only access"}</strong>
+                        <p className="mt-1 text-fg">
+                          {google.enabled && google.authorized
+                            ? `Direct events sync on save. Google changes refresh every ${google.minutes} minutes or when you re-sync.`
+                            : google.enabled ? "Allow Horolog to manage calendars it creates. Your primary calendar stays read-only." : "Writing to Google is disabled."}
+                        </p>
+                        {google.enabled && google.pending > 0 && <p className="mt-1">{google.pending} pending Google changes</p>}
+                        {google.enabled && (
+                          <a className="mt-2 inline-flex items-center gap-1 font-semibold underline underline-offset-4" href="/api/auth/google">
+                            {google.authorized ? "Renew Google access" : "Enable Google two-way sync"}
+                            <ArrowUpRight size={15} aria-hidden />
+                          </a>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <form className="border-t border-line pt-5" onSubmit={(event) => { event.preventDefault(); void runIcs(); }}>
+              <label htmlFor="ics-url" className="mb-3 flex items-center gap-2 text-[15px] font-semibold">
+                <Calendar size={17} className="shrink-0 text-fixed" aria-hidden />
+                iCal feed (.ics)
+              </label>
+              <div className="grid gap-2.5 @min-[21rem]/calendar:grid-cols-[1fr_auto]">
+                <input
+                  id="ics-url"
+                  inputMode="url"
+                  value={icsUrl}
+                  onChange={(e) => setIcsUrl(e.target.value)}
+                  placeholder="https://example.com/calendar.ics"
+                  className={field}
+                />
+                <button type="submit" disabled={!icsUrl.trim() || pending !== null} className={action}>
+                  {pending === "ics" ? "Syncing…" : "Sync feed"}
+                </button>
               </div>
-            )}
-          </div>
+            </form>
 
-          <div className="border-t border-black/[0.06] pt-5">
-            <div className="mb-2 flex items-center gap-2 text-[13.5px] font-semibold text-fg">
-              <Calendar size={15} className="text-accent" />
-              Subscribe to a published iCal (.ics) feed
-            </div>
-            <div className="flex flex-wrap gap-2.5">
-              <input
-                value={icsUrl}
-                onChange={(e) => setIcsUrl(e.target.value)}
-                placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"
-                className="h-11 min-w-0 flex-1 rounded-xl border border-black/[0.08] bg-bg px-3.5 text-[14px] font-medium outline-none focus:border-accent"
-              />
-              <button
-                type="button"
-                onClick={runIcs}
-                disabled={!icsUrl.trim() || pending !== null}
-                className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-on-accent shadow-sm transition-all hover:bg-accent-hover disabled:opacity-40"
-              >
-                {pending === "ics" ? "Syncing…" : "Sync Feed"}
-              </button>
-            </div>
-          </div>
+            <form className="border-t border-line pt-5" onSubmit={(event) => { event.preventDefault(); void runCaldav(); }}>
+              <h3 className="mb-3 flex items-center gap-2 text-[15px] font-semibold">
+                <Server size={17} className="shrink-0 text-habit" aria-hidden />
+                CalDAV server
+              </h3>
+              <div className="grid gap-2.5 @min-[21rem]/calendar:grid-cols-2">
+                <input
+                  aria-label="CalDAV server URL"
+                  inputMode="url"
+                  value={dav.url}
+                  onChange={(e) => setDav({ ...dav, url: e.target.value })}
+                  placeholder="https://dav.example.com/"
+                  className={cn(field, "col-span-full")}
+                />
+                <input
+                  aria-label="CalDAV username"
+                  value={dav.username}
+                  onChange={(e) => setDav({ ...dav, username: e.target.value })}
+                  placeholder="Username"
+                  autoComplete="username"
+                  className={field}
+                />
+                <input
+                  aria-label="CalDAV app password"
+                  type="password"
+                  value={dav.password}
+                  onChange={(e) => setDav({ ...dav, password: e.target.value })}
+                  placeholder="App password"
+                  autoComplete="current-password"
+                  className={field}
+                />
+                <button type="submit" disabled={!dav.url.trim() || pending !== null} className={cn(action, "col-span-full")}>
+                  {pending === "caldav" ? "Connecting…" : "Connect"}
+                </button>
+              </div>
+            </form>
+          </section>
 
-          <div className="border-t border-black/[0.06] pt-5">
-            <div className="mb-2 flex items-center gap-2 text-[13.5px] font-semibold text-fg">
-              <Server size={15} className="text-accent" />
-              Connect a CalDAV server
-            </div>
-            <div className="grid gap-2.5 sm:grid-cols-3">
-              <input
-                value={dav.url}
-                onChange={(e) => setDav({ ...dav, url: e.target.value })}
-                placeholder="https://dav.example.com/"
-                className="h-11 rounded-xl border border-black/[0.08] bg-bg px-3.5 text-[14px] font-medium outline-none focus:border-accent sm:col-span-3"
-              />
-              <input
-                value={dav.username}
-                onChange={(e) => setDav({ ...dav, username: e.target.value })}
-                placeholder="username"
-                autoComplete="username"
-                className="h-11 rounded-xl border border-black/[0.08] bg-bg px-3.5 text-[14px] font-medium outline-none focus:border-accent"
-              />
-              <input
-                type="password"
-                value={dav.password}
-                onChange={(e) => setDav({ ...dav, password: e.target.value })}
-                placeholder="app password"
-                autoComplete="current-password"
-                className="h-11 rounded-xl border border-black/[0.08] bg-bg px-3.5 text-[14px] font-medium outline-none focus:border-accent"
-              />
-              <button
-                type="button"
-                onClick={runCaldav}
-                disabled={!dav.url.trim() || pending !== null}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-on-accent shadow-sm transition-all hover:bg-accent-hover disabled:opacity-40"
-              >
-                {pending === "caldav" ? "Connecting…" : "Connect"}
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* Trackers — OAuth, or paste a personal key */}
-        <section className="space-y-4 overflow-hidden rounded-card border border-black/[0.08] bg-surface p-6 shadow-sm">
-          <div>
-            <h2 className="text-[15px] font-bold text-fg">Connect a tracker</h2>
-            <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
-              Started issues and open tasks are scheduled as tasks, fluidly, around everything
-              else. For private GitHub issues, use a fine-grained token limited to selected repositories with Issues read permission.
+          <section className={cn(panel, "@container/trackers")}>
+            <h2 className="text-xl font-semibold tracking-tight">Task trackers</h2>
+            <p className="mt-1.5 text-[15px] leading-relaxed text-fg-muted">
+              Horolog schedules started issues and open tasks around your calendar.
             </p>
-          </div>
-          <div className="space-y-3">
-            {TRACKER_PROVIDERS.map((p) => {
-              const isConnected = connected[p.id];
-              return (
-                <div key={p.id} className="flex flex-wrap items-center gap-2">
-                  {!p.keyOnly && (
-                    <button
-                      type="button"
-                      onClick={() => (isConnected ? runSync(p.id) : (window.location.href = `/api/auth/${p.id}`))}
-                      disabled={pending !== null}
-                      className={`flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-[13.5px] font-semibold shadow-sm transition-all disabled:opacity-50 ${p.className}`}
-                    >
-                      <span>
-                        {pending === p.id
-                          ? "Working…"
-                          : isConnected
-                            ? `Re-sync ${p.label}`
-                            : `Connect ${p.label}`}
-                      </span>
-                      {isConnected && <CheckCircle2 size={15} />}
-                    </button>
-                  )}
-                  {isConnected && (
-                    <button
-                      type="button"
-                      onClick={() => disconnect(p.id)}
-                      disabled={pending !== null}
-                      aria-label={`Disconnect ${p.label}`}
-                      title={`Disconnect ${p.label}`}
-                      className="flex h-11 w-11 items-center justify-center rounded-xl border border-black/[0.08] bg-white text-fg-muted transition-colors hover:border-red-200 hover:text-danger disabled:opacity-50"
-                    >
-                      <Unplug size={15} />
-                    </button>
-                  )}
-                  {!p.keyOnly && <span className="text-fg-subtle">or</span>}
-                  {p.keyOnly && (
-                    <span className="flex h-11 items-center gap-2 rounded-xl px-4 text-[13.5px] font-semibold text-fg-muted">
-                      {p.label}
-                    </span>
-                  )}
-                  <input
-                    type="password"
-                    value={trackerKeys[p.id] ?? ""}
-                    onChange={(e) => setTrackerKeys({ ...trackerKeys, [p.id]: e.target.value })}
-                    placeholder={p.placeholder ?? "paste a personal API key"}
-                    className="h-11 min-w-0 flex-1 rounded-xl border border-black/[0.08] bg-bg px-3.5 text-[13px] font-medium outline-none focus:border-accent"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => runSync(p.id, trackerKeys[p.id])}
-                    disabled={!trackerKeys[p.id]?.trim() || pending !== null}
-                    className="inline-flex h-11 items-center gap-2 rounded-xl border border-black/[0.08] bg-white px-4 text-[13px] font-semibold text-fg shadow-sm transition-all hover:bg-sunk disabled:opacity-40"
-                  >
-                    Sync
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+            <div className="mt-4 divide-y divide-line">
+              {TRACKER_PROVIDERS.map(({ icon: Icon, ...p }) => {
+                const isConnected = connected[p.id];
+                const inputId = `${p.id}-credential`;
+                return (
+                  <div key={p.id} className={cn(
+                    "grid items-center gap-2.5 py-3 first:pt-0 last:pb-0",
+                    p.keyOnly && "@min-[25rem]/trackers:grid-cols-[7rem_1fr]",
+                  )}>
+                    <div className="flex min-w-0 items-center gap-2">
+                      {p.keyOnly ? (
+                        <label htmlFor={inputId} className="flex items-center gap-2.5 text-sm font-semibold">
+                          <span className="grid size-8 place-items-center text-fg-muted">
+                            <Icon size={17} aria-hidden />
+                          </span>
+                          {p.label}
+                        </label>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => (isConnected ? runSync(p.id) : (window.location.href = `/api/auth/${p.id}`))}
+                          disabled={pending !== null}
+                          className={cn(
+                            secondary, "min-w-0 flex-1 justify-start gap-3 py-2 text-left",
+                          )}
+                        >
+                          <Icon size={18} className="shrink-0 text-ai-ink" aria-hidden />
+                          <span className="grow">
+                            {pending === p.id
+                              ? "Working…"
+                              : isConnected
+                                ? `Re-sync ${p.label}`
+                                : `Connect ${p.label}`}
+                          </span>
+                          {pending === p.id ? <PendingIcon /> : isConnected
+                            ? <CheckCircle2 size={16} className="shrink-0" aria-hidden />
+                            : <ArrowUpRight size={16} className="shrink-0" aria-hidden />}
+                        </button>
+                      )}
+                      {isConnected && disconnectButton(p.id, p.label)}
+                    </div>
+                    {p.id === "github" && (
+                      <p className="text-sm text-fg-muted">
+                        For private issues, use a fine-grained token with read access to Issues for selected repositories.
+                      </p>
+                    )}
+                    <form className="flex min-w-0 items-center gap-2"
+                      onSubmit={(event) => { event.preventDefault(); void runSync(p.id, trackerKeys[p.id]); }}>
+                      {!p.keyOnly && <span className="text-sm text-fg-muted">or</span>}
+                      <input
+                        id={inputId}
+                        aria-label={`${p.label} ${p.placeholder ?? "personal API key"}`}
+                        type="password"
+                        autoComplete="off"
+                        value={trackerKeys[p.id] ?? ""}
+                        onChange={(e) => setTrackerKeys({ ...trackerKeys, [p.id]: e.target.value })}
+                        placeholder={p.placeholder ?? "Personal API key"}
+                        className={field}
+                      />
+                      <button
+                        type="submit"
+                        aria-label={`Sync ${p.label}`}
+                        disabled={!trackerKeys[p.id]?.trim() || pending !== null}
+                        className={action}
+                      >
+                        {pending === p.id && p.keyOnly ? <PendingIcon /> : "Sync"}
+                      </button>
+                    </form>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
 
-        {/* Subscribable Plan Feed */}
-        <section className="overflow-hidden rounded-card border border-black/[0.08] bg-surface p-6 shadow-sm">
-          <div>
-            <h2 className="text-[15px] font-bold text-fg">Subscribe to your Horolog plan</h2>
-            <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
-              Read-only from Apple Calendar, Google, or Outlook — see your auto-scheduled blocks
-              alongside external events.
+          <section className={cn(panel, "col-span-full")}>
+            <h2 className="text-xl font-semibold tracking-tight">Subscribe to your plan</h2>
+            <p className="mt-1.5 text-[15px] leading-relaxed text-fg-muted">
+              Add this read-only feed to Apple Calendar, Google Calendar, or Outlook.
             </p>
-          </div>
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <code className="tabular min-w-0 flex-1 truncate rounded-xl border border-black/[0.08] bg-bg px-4 py-2.5 text-[12.5px] font-mono font-medium text-fg-muted">
-              {feedUrl || "/api/plan.ics"}
-            </code>
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex h-11 items-center gap-2 rounded-xl border border-black/[0.08] bg-surface px-4 text-[13px] font-semibold text-fg shadow-sm transition-all hover:bg-sunk"
-            >
-              {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} className="text-fg-muted" />}
-              {copied ? "Copied!" : "Copy Feed Link"}
-            </button>
-            <a
-              href="/api/plan.ics"
-              className="inline-flex h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 text-[13px] font-semibold text-white shadow-sm transition-all hover:bg-slate-800"
-            >
-              <Download size={14} /> Download .ics
-            </a>
-          </div>
-        </section>
+            <div className="mt-4 grid gap-2.5 @min-[42rem]:grid-cols-[1fr_auto_auto]">
+              <code className="flex min-w-0 items-center rounded-xl bg-sunk px-3 py-2.5 font-sans text-sm text-fg select-all [overflow-wrap:anywhere]">
+                {feedUrl || "/api/plan.ics"}
+              </code>
+              <button type="button" onClick={handleCopy} className={secondary} aria-live="polite">
+                {copied ? <Check size={16} className="text-ok" aria-hidden /> : <Copy size={16} aria-hidden />}
+                {copied ? "Copied!" : "Copy feed link"}
+              </button>
+              <a href="/api/plan.ics" className={action}>
+                <Download size={16} aria-hidden /> Download .ics
+              </a>
+            </div>
+          </section>
+        </div>
       </main>
     </Shell>
   );

@@ -394,11 +394,10 @@ export const PRIORITY_NAME: Record<Priority, string> = {
   4: "Low",
 };
 
-/** Accent tint per priority - one hue, four weights. Shared by every view so
- *  the same block reads the same way on the grid, in the inbox, and in a chart. */
+/** Shared by the calendar, priority picker and task lists. */
 export const PRIORITY_TINT: Record<Priority, string> = {
-  1: "color-mix(in srgb, var(--color-accent) 100%, transparent)",
-  2: "color-mix(in srgb, var(--color-accent) 62%, transparent)",
-  3: "color-mix(in srgb, var(--color-accent) 38%, transparent)",
-  4: "color-mix(in srgb, var(--color-accent) 20%, transparent)",
+  1: "var(--color-critical)",
+  2: "var(--color-high)",
+  3: "var(--color-normal)",
+  4: "var(--color-low)",
 };

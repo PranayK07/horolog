@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Clock, Sparkles } from "lucide-react";
+import { Check, Clock, Sparkles, CalendarDays } from "lucide-react";
 import { api, formatDuration, minutesBetween, type DayPreview, type EventResult, type Plan } from "@/app/lib/api";
 import { Button } from "@/components/ui/button";
 import {
@@ -169,42 +169,42 @@ export function DayPlanner({ initialDay, plan, onDismiss, onExact, onSaved }: Pr
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !saving) onDismiss(); }}>
-      <DialogContent className="max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-xl overflow-y-auto rounded-2xl bg-surface p-5 sm:p-6">
+      <DialogContent closeDisabled={saving} className="max-h-[92dvh] max-w-xl rounded-panel p-4 sm:p-6">
         <DialogHeader className="pr-5 text-left">
-          <DialogTitle className="flex items-center gap-2 text-2xl">
-            <Sparkles size={19} aria-hidden /> {firstSuggestion?.repeat ? "Weekly series" : preview ? dayLabel(preview.date) : "Plan with AI"}
+          <DialogTitle className="flex items-center gap-2.5 text-section font-semibold">
+            <span className="grid size-9 place-items-center rounded-xl bg-ai-soft text-ai-ink"><Sparkles size={19} aria-hidden /></span> {firstSuggestion?.repeat ? "Weekly series" : preview ? dayLabel(preview.date) : "Plan with AI"}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="pt-1 [overflow-wrap:anywhere]">
             {preview
               ? `${model || preview.model} · ${preview.timezone}`
               : "Describe your priorities. Review a schedule built around your existing events before saving."}
           </DialogDescription>
         </DialogHeader>
         {!preview ? (
-          <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void generate(); }}>
+          <form className="grid min-w-0 gap-4 tabular" onSubmit={(e) => { e.preventDefault(); void generate(); }}>
             <div className="flex flex-wrap items-end justify-between gap-2">
               <div>
-                <label htmlFor="plan-day" className="mb-1 block text-sm font-medium">Day</label>
+                <label htmlFor="plan-day" className="mb-1 flex items-center gap-1.5 text-sm font-medium"><CalendarDays size={16} className="text-accent" />Day</label>
                 <Input id="plan-day" type="date" value={date} min={first} max={last} required
                   disabled={planning} onChange={(e) => { setDate(e.target.value); setError(""); }} />
               </div>
-              {onExact && <Button type="button" variant="outline" className="h-9 px-3" disabled={planning || !inRange}
+              {onExact && <Button type="button" variant="outline" className="h-9 gap-1.5 px-2 min-[360px]:px-3" disabled={planning || !inRange}
                 onClick={() => onExact(date)}>
                 <Clock /> Exact time
               </Button>}
             </div>
-            <div className="rounded-xl border p-3">
+            <div className="rounded-card border border-line bg-sunk/60 p-card">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
-                <span className="text-sm font-medium">Planning hours</span>
-                <span className="text-xs text-fg-muted">{plan.timezone}</span>
+                <span className="flex items-center gap-1.5 text-sm font-medium"><Clock size={16} className="text-accent" />Planning hours</span>
+                <span className="text-caption text-fg-muted">{plan.timezone}</span>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <label className="text-xs text-fg-muted">Start
-                  <Input className="mt-1 text-fg" type="time" required value={start} disabled={planning}
+              <div className="grid grid-cols-2 gap-related">
+                <label className="min-w-0 text-caption text-fg-muted">Start
+                  <Input className="mt-1 min-w-0 rounded-card-inner bg-surface px-1.5 text-fg" type="time" required value={start} disabled={planning}
                     onChange={(e) => { setStart(e.target.value); setError(""); }} />
                 </label>
-                <label className="text-xs text-fg-muted">End
-                  <Input className="mt-1 text-fg" type="time" required value={end} disabled={planning}
+                <label className="min-w-0 text-caption text-fg-muted">End
+                  <Input className="mt-1 min-w-0 rounded-card-inner bg-surface px-1.5 text-fg" type="time" required value={end} disabled={planning}
                     onChange={(e) => { setEnd(e.target.value); setError(""); }} />
                 </label>
               </div>
@@ -216,41 +216,41 @@ export function DayPlanner({ initialDay, plan, onDismiss, onExact, onSaved }: Pr
               <Textarea id="plan-goals" rows={4} maxLength={2000} value={goals} required autoFocus
                 placeholder="Study for 90 minutes after lunch and walk for 30 minutes. Or try “Review my week every Sunday at 9 PM for 6 months.”"
                 disabled={planning} onChange={(e) => { setGoals(e.target.value); setError(""); }} />
-              <p className="mt-1.5 text-xs text-fg-muted">Use “after” for a flexible start or “at” for an exact time. Weekly events default to 60 minutes.</p>
+              <p className="mt-1.5 text-caption text-fg-muted">Use “after” for a flexible start or “at” for an exact time. Weekly events default to 60 minutes.</p>
             </div>
-            {model && !planning && <p className="text-xs font-medium text-fg-muted">{model}</p>}
-            {planning && <p role="status" className="text-sm text-fg-muted">Finding time around your commitments. The first request can take longer while the model loads.</p>}
+            {model && !planning && <p className="text-caption text-fg-muted [overflow-wrap:anywhere]">{model}</p>}
+            {planning && <p role="status" className="rounded-xl border border-dashed border-ai/50 bg-ai-soft p-3 text-sm text-ai-ink">Finding time around your commitments. The first request can take longer while the model loads.</p>}
             <Button type="submit" disabled={!goals.trim() || !inRange || !validRange} loading={planning}>
               {!planning && <Sparkles />} {planning ? "Planning…" : "Preview plan"}
             </Button>
           </form>
         ) : (
           <>
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {preview.suggestions.length > 0 && (
-                <p className="text-sm text-fg-muted">Check the events to add at the times shown.</p>
+                <p role="status" className="text-sm text-fg-muted"><strong className="text-ai-ink">Preview</strong> · Check the events to add at the times shown.</p>
               )}
               {preview.suggestions.map((task, i) => {
                 const done = saved.get(i);
                 const checked = selected.includes(i);
                 const blocked = !!task.conflicts?.length;
                 return (
-                  <label key={i} className={`flex items-start gap-3 rounded-xl border p-3 ${checked ? "bg-sunk/70" : "bg-surface"} ${done || blocked ? "" : "cursor-pointer"}`}>
-                    <input className="mt-1 size-4 shrink-0 accent-stone-900" type="checkbox"
+                  <label key={i} className={`flex items-start gap-3 rounded-xl border p-3.5 transition-colors ${done ? "border-ok/40 bg-ok-soft" : blocked ? "bg-sunk" : checked ? "cursor-pointer border-dashed border-ai bg-ai-soft" : "cursor-pointer border-dashed border-line-strong bg-surface hover:bg-sunk"}`}>
+                    <input className="mt-1 size-[18px] shrink-0 accent-accent" type="checkbox"
                       checked={checked} disabled={saving || !!done || blocked} onChange={() => setSelected(
                         checked ? selected.filter((n) => n !== i) : [...selected, i],
                       )} />
-                    <span className="min-w-0 flex-1 break-words">
-                      <span className="block text-[13px] font-medium text-fg-muted">
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                      <span className="block text-caption font-medium text-ai-ink tabular-nums">
                         {task.repeat && <span>Every {new Date(task.start).toLocaleDateString("en-US", { weekday: "long", timeZone: task.repeat.timezone })} · </span>}
                         {!task.repeat && dateInZone(task.start, preview.timezone) !== preview.date && <span>{dayLabel(dateInZone(task.start, preview.timezone))} · </span>}
                         {clock.format(new Date(task.start))} – {clock.format(new Date(task.end))}
                       </span>
-                      <span className="block font-semibold">{task.title}</span>
+                      <span className="my-0.5 block font-semibold">{task.title}</span>
                       {task.repeat && <span className="block text-sm font-medium">{seriesRange(task)}</span>}
                       <span className="block text-sm text-fg-muted">{task.reason}</span>
                       {blocked && (
-                        <span role="alert" className="mt-2 block rounded-lg bg-amber-50 p-2 text-sm text-amber-950">
+                        <span role="alert" className="mt-2 block rounded-lg bg-task-soft p-2 text-sm text-task-ink">
                           Already busy on {task.conflicts?.map((iso) => dayLabel(iso.slice(0, 10))).join(", ")}. Choose another time or resolve the conflicts before adding this series.
                         </span>
                       )}
@@ -260,7 +260,7 @@ export function DayPlanner({ initialDay, plan, onDismiss, onExact, onSaved }: Pr
                 );
               })}
               {!!preview.unscheduled.length && (
-                <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+                <div className="rounded-panel-inner bg-task-soft p-panel text-sm text-task-ink [overflow-wrap:anywhere]">
                   <p className="font-semibold">Couldn’t fit</p>
                   <ul className="ml-4 list-disc">{preview.unscheduled.map((item, i) => <li key={i}>{item}</li>)}</ul>
                 </div>
@@ -285,7 +285,7 @@ export function DayPlanner({ initialDay, plan, onDismiss, onExact, onSaved }: Pr
             </div>
           </>
         )}
-        {error && <p role="alert" className="break-words rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+        {error && <p role="alert" className="break-words rounded-xl bg-danger-soft p-3 text-sm text-danger">{error}</p>}
       </DialogContent>
     </Dialog>
   );

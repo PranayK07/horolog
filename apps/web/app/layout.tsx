@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
+import { AppearanceProvider } from "./components/ThemeSwitch";
 import "./globals.css";
 
 // Vendored as real files under app/fonts/ rather than next/font/google:
@@ -29,6 +30,7 @@ const bodoniModa = localFont({
     { path: "./fonts/bodoni-moda/bodoni-moda-700.woff2", weight: "700", style: "normal" },
   ],
   variable: "--font-bodoni-moda",
+  preload: false,
   display: "swap",
 });
 const jetbrainsMono = localFont({
@@ -37,6 +39,7 @@ const jetbrainsMono = localFont({
     { path: "./fonts/jetbrains-mono/jetbrains-mono-500.woff2", weight: "500", style: "normal" },
   ],
   variable: "--font-jetbrains-mono",
+  preload: false,
   display: "swap",
 });
 
@@ -65,6 +68,17 @@ export const metadata: Metadata = {
   },
 };
 
+// Run before first paint, including on a direct visit to a nested route.
+const initAppearance = `(() => {
+  const root = document.documentElement;
+  let stored;
+  try { stored = localStorage.getItem("horolog.theme"); } catch {}
+  const theme = stored === "dark" || stored === "light" ? stored : "system";
+  root.dataset.theme = theme;
+  root.classList.toggle("dark", theme === "dark" ||
+    (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches));
+})();`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html
@@ -72,6 +86,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       suppressHydrationWarning
       className={`${jost.variable} ${bodoniModa.variable} ${jetbrainsMono.variable}`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: initAppearance }} />
+      </head>
       <body>
         <a
           href="#main"
@@ -79,7 +96,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         >
           Skip to main content
         </a>
-        {children}
+        <AppearanceProvider>{children}</AppearanceProvider>
       </body>
     </html>
   );

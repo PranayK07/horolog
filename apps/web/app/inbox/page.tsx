@@ -1,43 +1,62 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Glyph, KIND_LABEL } from "@/app/components/Glyph";
 import { Shell } from "@/app/components/Shell";
-import { Skeleton } from "@/app/components/Skeleton";
+import { AnimatePresence, motion } from "framer-motion";
+import { EmptySchedule, kindTone } from "@/app/components/ActiveIntents";
+import { control, IntentError, IntentWorkspace, pageTitle, PendingIcon, primary, removeButton } from "@/app/components/IntentControls";
+import { PriorityLabel } from "@/app/components/PriorityPicker";
+import { IntentSkeleton, Skeleton } from "@/app/components/Skeleton";
 import {
   PRIORITY_NAME,
-  PRIORITY_TINT,
   api,
   formatDuration,
   intentToEditPayload,
   minutesBetween,
+  type Block,
   type Intent,
   type Plan,
   type Priority,
 } from "@/app/lib/api";
-import { Trash2, AlertCircle, Clock, CheckCircle, Circle, Sparkles, Pencil } from "lucide-react";
+import { Trash2, AlertCircle, Clock, Check, CheckCircle, Pencil, X, Undo2 } from "lucide-react";
 
-/** Ultra-Luxury Task Inbox View for Horolog.
- *  Displays all scheduling intents, their placed time progress bars, and unmet demand callouts.
- */
+const progressTone = {
+  task: "bg-task", habit: "bg-habit", focus: "bg-focus", meeting: "bg-meeting", buffer: "bg-buffer",
+};
+
 export default function Inbox() {
   const [intents, setIntents] = useState<Intent[]>([]);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Set<string>>(() => new Set());
+  function release(id: string) {
+    setBusy(current => {
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+  }
+  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [completed, setCompleted] = useState<string | null>(null);
+  const dismissNotice = useCallback(() => setCompleted(null), []);
+  const revision = useRef(0);
   const [editing, setEditing] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editMinutes, setEditMinutes] = useState(60);
   const [editPriority, setEditPriority] = useState<Priority>(3);
 
   const load = useCallback(async () => {
+    // A plan event and a mutation response can trigger overlapping reloads.
+    const requestId = ++revision.current;
     try {
       const [i, p] = await Promise.all([api.intents(), api.plan()]);
+      if (requestId !== revision.current) return;
       setIntents(i);
       setPlan(p);
       setError(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not reach the scheduler.");
+      if (requestId === revision.current) setError(caught instanceof Error ? caught.message : "Could not reach the scheduler.");
     }
   }, []);
 
@@ -47,20 +66,28 @@ export default function Inbox() {
 
   const rows = useMemo(() => {
     const blocks = plan?.blocks ?? [];
-    const shortfall = new Map(plan?.unmet.map((u) => [u.intent_id, u.shortfall_minutes]) ?? []);
+    // Repeating goals produce one shortfall per unmet period. Compare the
+    // scheduled total with demand for the same horizon, not one week.
+    const shortfall = new Map<string, number>();
+    for (const { intent_id, shortfall_minutes } of plan?.unmet ?? []) {
+      shortfall.set(intent_id, (shortfall.get(intent_id) ?? 0) + shortfall_minutes);
+    }
     return intents
       .map((intent) => {
         const mine = blocks
           .filter((b) => b.intent_id === intent.id)
           .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
         const scheduled = mine.reduce((sum, b) => sum + minutesBetween(b.start, b.end), 0);
+        const short = shortfall.get(intent.id) ?? 0;
+        const demand = intent.period_days ? scheduled + short : intent.minutes_per_period;
         return {
           intent,
           blocks: mine,
           scheduled,
-          short: shortfall.get(intent.id) ?? 0,
+          short,
+          demand,
           next: mine[0] ?? null,
-          percent: Math.min(100, Math.round((scheduled / intent.minutes_per_period) * 100)),
+          percent: demand ? Math.min(100, Math.round((scheduled / demand) * 100)) : 0,
         };
       })
       .sort((a, b) => {
@@ -72,30 +99,35 @@ export default function Inbox() {
   }, [intents, plan]);
 
   async function remove(id: string) {
-    setBusy(id);
+    setBusy(current => new Set(current).add(id));
     try {
       await api.remove(id);
       await load();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not remove that.");
     } finally {
-      setBusy(null);
+      release(id);
     }
   }
 
   async function toggleComplete(intent: Intent) {
-    setBusy(intent.id);
+    const { id } = intent;
+    if (busy.has(id) || id in pending) return;
+    setPending((current) => ({ ...current, [id]: !intent.completed_at }));
+    if (completed === id) dismissNotice();
     try {
-      if (intent.completed_at) {
-        await api.uncomplete(intent.id);
-      } else {
-        await api.complete(intent.id);
-      }
-      await load();
+      const saved = intent.completed_at ? await api.uncomplete(id) : await api.complete(id);
+      setIntents((current) => current.map((item) => item.id === id ? saved : item));
+      if (saved.completed_at) setCompleted(id);
+      void load();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not update that.");
     } finally {
-      setBusy(null);
+      setPending((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
     }
   }
 
@@ -108,7 +140,7 @@ export default function Inbox() {
 
   async function saveEdit(intent: Intent) {
     if (!plan) return;
-    setBusy(intent.id);
+    setBusy(current => new Set(current).add(intent.id));
     try {
       await api.update(intent.id, {
         ...intentToEditPayload(intent, plan.origin),
@@ -116,247 +148,324 @@ export default function Inbox() {
         minutes_per_period: editMinutes,
         priority: editPriority,
       });
-      setEditing(null);
+      setEditing(current => current === intent.id ? null : current);
       await load();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not save that edit.");
     } finally {
-      setBusy(null);
+      release(intent.id);
     }
   }
 
+  const lastCompleted = intents.find((item) => item.id === completed && item.completed_at);
+
   return (
     <Shell onPlanChange={load}>
-      <main className="mx-auto max-w-[920px] px-6 py-8">
-        <header className="mb-8 flex flex-wrap items-baseline justify-between gap-4">
-          <div>
-            <h1 className="text-[28px] font-bold text-fg">Task Inbox</h1>
-            <p className="mt-1 text-[13.5px] text-fg-muted">
-              {plan ? (
-                <>
-                  {rows.length} {rows.length === 1 ? "intent" : "intents"} ·{" "}
-                  {formatDuration(rows.reduce((s, r) => s + r.scheduled, 0))} scheduled
-                  {!plan.complete && (
-                    <span className="font-semibold text-danger">
-                      {" "}
-                      · {plan.unmet.length} did not fit
-                    </span>
-                  )}
-                </>
-              ) : (
-                "Reading the plan..."
-              )}
-            </p>
+      <IntentWorkspace>
+        <header className="mb-6">
+          <h1 className={pageTitle}>Task inbox</h1>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted tabular-nums">
+            {plan ? (
+              <>
+                <span>{rows.length} {rows.length === 1 ? "item" : "items"}</span>
+                <span aria-hidden>·</span>
+                <span>{formatDuration(rows.reduce((s, r) => s + r.scheduled, 0))} scheduled</span>
+                {!plan.complete && (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-critical-soft px-2 py-0.5 text-[13px] font-medium text-critical-ink">
+                    <AlertCircle size={14} /> {plan.unmet.length} did not fit
+                  </span>
+                )}
+              </>
+            ) : !error && <Skeleton className="h-5 w-52" />}
           </div>
         </header>
 
-        {error && (
-          <div className="mb-6 rounded-card border border-red-200 bg-red-50/70 p-4 text-[13.5px] text-danger shadow-xs">
-            {error}
+        {error && <div className="mb-5"><IntentError>{error}</IntentError></div>}
+        {(plan || !error) && (
+          <div className="rounded-2xl border border-line bg-surface shadow-sm">
+            {!plan ? <IntentSkeleton progress /> : (
+              <>
+                {rows.length === 0 && !error && (
+                  <EmptySchedule kind="task" title="Nothing scheduled yet">
+                    Choose <strong className="font-semibold text-fg">Add time</strong> and describe what you need to schedule.
+                  </EmptySchedule>
+                )}
+                <ul className="relative divide-y divide-line">
+                  <AnimatePresence initial={false} mode="popLayout">
+                    {rows.map(({ intent, blocks, scheduled, short, demand, percent }) => {
+                      const done = pending[intent.id] ?? Boolean(intent.completed_at);
+                      const working = busy.has(intent.id) || intent.id in pending;
+                      return (
+                        <motion.li
+                          key={intent.id}
+                          layout="position"
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, x: 8, pointerEvents: "none" }}
+                          className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-3 p-3.5 sm:gap-x-4 sm:p-5 @min-[760px]/workspace:grid-cols-[auto_minmax(0,1fr)_minmax(280px,0.9fr)_auto] @min-[760px]/workspace:items-center"
+                        >
+                          {intent.period_days == null ? (
+                            <motion.button
+                              type="button"
+                              onClick={() => void toggleComplete(intent)}
+                              aria-disabled={working}
+                              aria-busy={intent.id in pending}
+                              aria-pressed={done}
+                              aria-label={done ? "Mark not done" : "Mark done"}
+                              aria-describedby={`title-${intent.id}`}
+                              whileTap={{ scale: 0.9 }}
+                              className={`grid size-10 place-items-center rounded-xl hover:ring-2 hover:ring-current/30 aria-disabled:pointer-events-none ${done ? "bg-habit-soft text-habit-ink" : kindTone[intent.kind]}`}
+                            >
+                              <span className={`grid size-[22px] place-items-center rounded-full border-2 ${done ? "border-habit bg-habit text-on-accent" : "border-current"}`}>
+                                <motion.span
+                                  initial={false}
+                                  animate={{ opacity: done ? 1 : 0, scale: done ? 1 : 0.5 }}
+                                >
+                                  <Check size={16} strokeWidth={3} aria-hidden />
+                                </motion.span>
+                              </span>
+                            </motion.button>
+                          ) : (
+                            <span className={`grid size-10 place-items-center rounded-xl ${kindTone[intent.kind]}`}>
+                              <Glyph kind={intent.kind} size={22} />
+                            </span>
+                          )}
+
+                          {editing === intent.id ? (
+                            <form
+                              className="col-start-2 -col-end-1 grid min-w-0 grid-cols-2 items-end gap-3 @min-[760px]/workspace:grid-cols-[1fr_100px_140px_auto]"
+                              noValidate
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                if (!working) void saveEdit(intent);
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Escape") setEditing(null);
+                              }}
+                            >
+                              <label className="col-span-2 min-w-0 text-[13px] font-medium text-fg-muted @min-[760px]/workspace:col-auto">
+                                <span id={`title-${intent.id}`}>Title</span>
+                                <input
+                                  autoFocus
+                                  disabled={working}
+                                  value={editTitle}
+                                  onChange={(e) => setEditTitle(e.target.value)}
+                                  className={`${control} mt-1`}
+                                />
+                              </label>
+                              <label className="min-w-0 text-[13px] font-medium text-fg-muted">
+                                Minutes
+                                <input
+                                  type="number"
+                                  min={15}
+                                  step={15}
+                                  disabled={working}
+                                  value={editMinutes}
+                                  onChange={(e) => setEditMinutes(Number(e.target.value))}
+                                  className={`${control} mt-1`}
+                                />
+                              </label>
+                              <label className="min-w-0 text-[13px] font-medium text-fg-muted">
+                                Priority
+                                <select
+                                  disabled={working}
+                                  value={editPriority}
+                                  onChange={(e) => setEditPriority(Number(e.target.value) as Priority)}
+                                  className={`${control} mt-1`}
+                                >
+                                  {([1, 2, 3, 4] as const).map((p) => (
+                                    <option key={p} value={p}>{PRIORITY_NAME[p]}</option>
+                                  ))}
+                                </select>
+                              </label>
+                              <div className="col-span-2 flex gap-2 @min-[760px]/workspace:col-auto">
+                                <motion.button type="submit" disabled={working} whileTap={{ scale: 0.97 }} aria-busy={busy.has(intent.id)} className={primary}>
+                                  {busy.has(intent.id) ? <><PendingIcon /> Saving…</> : "Save"}
+                                </motion.button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditing(null)}
+                                  className="rounded-xl px-3 text-sm font-medium text-fg-muted hover:bg-sunk hover:text-fg"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </form>
+                          ) : (
+                            <>
+                              <div className="min-w-0">
+                                <h2
+                                  id={`title-${intent.id}`}
+                                  className={`text-[17px] font-semibold leading-snug [overflow-wrap:anywhere] sm:text-lg ${done ? "text-fg-muted line-through" : "text-fg"}`}
+                                >
+                                  {intent.title}
+                                </h2>
+                                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-medium text-fg-muted tabular-nums">
+                                  <span>{KIND_LABEL[intent.kind]}</span>
+                                  <PriorityLabel value={intent.priority} />
+                                  {intent.period_days && <span>{formatDuration(intent.minutes_per_period)} {intent.period_days === 7 ? "weekly" : `every ${intent.period_days}d`}</span>}
+                                </div>
+                              </div>
+
+                              <TaskSchedule
+                                intent={intent}
+                                done={done}
+                                blocks={blocks}
+                                demand={demand}
+                                scheduled={scheduled}
+                                percent={percent}
+                              />
+                              <div className="col-start-3 row-start-1 flex justify-end gap-1 @min-[760px]/workspace:col-start-4 @min-[760px]/workspace:min-w-[76px]">
+                                {intent.kind !== "meeting" && (
+                                  <motion.button
+                                    type="button"
+                                    onClick={() => startEdit(intent)}
+                                    disabled={working}
+                                    aria-label={`Edit ${intent.title}`}
+                                    whileTap={{ scale: 0.9 }}
+                                    className="grid size-9 place-items-center rounded-[10px] text-fg-muted transition-colors pointer-coarse:size-11 enabled:hover:bg-ai-soft enabled:hover:text-ai-ink disabled:opacity-40"
+                                  >
+                                    <Pencil size={17} />
+                                  </motion.button>
+                                )}
+                                <motion.button
+                                  type="button"
+                                  onClick={() => void remove(intent.id)}
+                                  disabled={working}
+                                  aria-label={`Remove ${intent.title}`}
+                                  whileTap={{ scale: 0.9 }}
+                                  className={removeButton}
+                                >
+                                  <Trash2 size={17} />
+                                </motion.button>
+                              </div>
+                              {!done && short > 0 && (
+                                <div className="col-span-full flex items-start gap-2 rounded-xl bg-critical-soft px-3 py-2 text-[13px] font-medium text-critical-ink @min-[760px]/workspace:col-start-2 @min-[760px]/workspace:col-end-4">
+                                  <AlertCircle size={15} className="mt-0.5 shrink-0" />
+                                  {formatDuration(short)} could not be placed. Widen its window or lower priority.
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </motion.li>
+                      );
+                    })}
+                  </AnimatePresence>
+                </ul>
+              </>
+            )}
           </div>
         )}
 
-        {plan && rows.length === 0 && !error && (
-          <div className="rounded-card border border-black/[0.06] bg-surface p-12 text-center shadow-sm">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-secondary text-indigo-600">
-              <Sparkles size={22} />
-            </div>
-            <p className="text-[16px] font-semibold text-fg">Nothing scheduled yet</p>
-            <p className="mx-auto mt-1.5 max-w-sm text-[13.5px] leading-relaxed text-fg-muted">
-              Press <kbd className="tabular rounded-md border border-black/5 bg-sunk px-2 py-0.5 text-[11.5px] font-mono">⌘K</kbd> and describe what you need time for - &quot;write the Q3 doc, 3 hours by Friday&quot;.
-            </p>
-          </div>
+        {lastCompleted && !busy.has(lastCompleted.id) && (
+          <CompletionNotice
+            key={lastCompleted.id}
+            title={lastCompleted.title}
+            onUndo={() => void toggleComplete(lastCompleted)}
+            onDismiss={dismissNotice}
+          />
         )}
-
-        {!plan && !error && (
-          <ul aria-hidden className="space-y-3">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <li key={i} className="rounded-card border border-black/[0.06] bg-surface p-4.5 shadow-sm">
-                <div className="flex items-start gap-4">
-                  <Skeleton className="mt-1 h-10 w-1 shrink-0 rounded-full" />
-                  <Skeleton className="mt-1 h-[18px] w-[18px] shrink-0 rounded-full" />
-                  <div className="min-w-0 flex-1 space-y-2.5">
-                    <Skeleton className="h-4 w-2/5" />
-                    <Skeleton className="h-3 w-3/5" />
-                    <Skeleton className="h-1.5 w-full rounded-full" />
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        <ul className="space-y-3">
-          {rows.map(({ intent, blocks, scheduled, short, next, percent }) => (
-            <li
-              key={intent.id}
-              className="group relative overflow-hidden rounded-card border border-black/[0.06] bg-surface p-4.5 shadow-sm transition-all duration-200 ease-spring hover:border-black/15 hover:shadow-md"
-            >
-              <div className="flex items-start gap-4">
-                {/* Left Priority Bar Indicator */}
-                <div
-                  className="mt-1 h-10 w-1 shrink-0 rounded-full"
-                  style={{ background: PRIORITY_TINT[intent.priority as Priority] }}
-                  aria-hidden
-                />
-
-                {intent.period_days == null ? (
-                  <button
-                    type="button"
-                    onClick={() => toggleComplete(intent)}
-                    disabled={busy === intent.id}
-                    aria-label={intent.completed_at ? "Mark not done" : "Mark done"}
-                    className="mt-1 shrink-0 text-fg-subtle transition-colors hover:text-accent disabled:opacity-40"
-                  >
-                    {intent.completed_at ? (
-                      <CheckCircle size={18} className="text-accent" />
-                    ) : (
-                      <Circle size={18} />
-                    )}
-                  </button>
-                ) : (
-                  <div className="mt-1 shrink-0 text-accent">
-                    <Glyph kind={intent.kind} size={18} />
-                  </div>
-                )}
-
-                {editing === intent.id ? (
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        autoFocus
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        className="min-w-0 flex-1 rounded-lg border border-black/10 bg-background px-2.5 py-1.5 text-[14px] font-medium text-fg outline-none focus:border-accent"
-                      />
-                      <input
-                        type="number"
-                        min={15}
-                        step={15}
-                        value={editMinutes}
-                        onChange={(e) => setEditMinutes(Number(e.target.value))}
-                        aria-label="Minutes"
-                        className="tabular w-20 rounded-lg border border-black/10 bg-background px-2.5 py-1.5 text-[13px] text-fg outline-none focus:border-accent"
-                      />
-                      <select
-                        value={editPriority}
-                        onChange={(e) => setEditPriority(Number(e.target.value) as Priority)}
-                        aria-label="Priority"
-                        className="rounded-lg border border-black/10 bg-background px-2 py-1.5 text-[13px] text-fg outline-none focus:border-accent"
-                      >
-                        {([1, 2, 3, 4] as Priority[]).map((p) => (
-                          <option key={p} value={p}>
-                            {PRIORITY_NAME[p]}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="mt-2 flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => saveEdit(intent)}
-                        disabled={busy === intent.id}
-                        className="rounded-lg bg-accent px-3 py-1 text-[12.5px] font-semibold text-on-accent disabled:opacity-50"
-                      >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditing(null)}
-                        className="rounded-lg px-3 py-1 text-[12.5px] font-medium text-fg-muted hover:bg-sunk"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span
-                        className={`truncate text-[15px] font-semibold ${intent.completed_at ? "text-fg-subtle line-through" : "text-fg"}`}
-                      >
-                        {intent.title}
-                      </span>
-                      <span className="tabular text-[12px] font-medium text-fg-muted">
-                        {KIND_LABEL[intent.kind]} · {PRIORITY_NAME[intent.priority as Priority]}
-                        {intent.period_days ? ` · every ${intent.period_days}d` : ""}
-                      </span>
-                    </div>
-
-                    <div className="tabular mt-1.5 flex flex-wrap items-center gap-2 text-[12.5px] text-fg-muted">
-                      {intent.completed_at ? (
-                        <span className="font-medium text-accent">Done</span>
-                      ) : next ? (
-                        <>
-                          <span className="inline-flex items-center gap-1 font-medium text-fg">
-                            <Clock size={13} className="text-accent" />
-                            {new Date(next.start).toLocaleString([], {
-                              weekday: "short",
-                              hour: "numeric",
-                              minute: "2-digit",
-                            })}
-                          </span>
-                          <span>·</span>
-                          <span>{blocks.length} {blocks.length === 1 ? "block" : "blocks"}</span>
-                          <span>·</span>
-                          <span>{formatDuration(scheduled)} of {formatDuration(intent.minutes_per_period)}</span>
-                        </>
-                      ) : (
-                        <span className="font-semibold text-danger">Not placed</span>
-                      )}
-                    </div>
-
-                    {!intent.completed_at && (
-                      <>
-                        {/* Progress Bar */}
-                        <div className="mt-3 flex items-center gap-3">
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sunk">
-                            <div
-                              className="h-full rounded-full bg-accent transition-[width] duration-300"
-                              style={{ width: `${percent}%` }}
-                            />
-                          </div>
-                          <span className="tabular text-[11px] font-medium text-fg-muted">{percent}%</span>
-                        </div>
-
-                        {short > 0 && (
-                          <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-2.5 py-1 text-[12px] font-medium text-danger">
-                            <AlertCircle size={13} />
-                            {formatDuration(short)} could not be placed - widen its window or lower priority.
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-
-                {editing !== intent.id && intent.kind !== "meeting" && (
-                  <button
-                    type="button"
-                    onClick={() => startEdit(intent)}
-                    aria-label={`Edit ${intent.title}`}
-                    className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-subtle opacity-0 transition-all duration-150 hover:bg-sunk hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
-                  >
-                    <Pencil size={14} />
-                  </button>
-                )}
-
-                {editing !== intent.id && (
-                  <button
-                    type="button"
-                    onClick={() => remove(intent.id)}
-                    disabled={busy === intent.id}
-                    aria-label={`Remove ${intent.title}`}
-                    className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-subtle opacity-0 transition-all duration-150 hover:bg-red-50 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
-      </main>
+      </IntentWorkspace>
     </Shell>
+  );
+}
+
+function TaskSchedule({ intent, done, blocks, scheduled, demand, percent }: {
+  intent: Intent;
+  done: boolean;
+  blocks: Block[];
+  scheduled: number;
+  demand: number;
+  percent: number;
+}) {
+  const next = blocks[0];
+  return (
+    <div className="col-span-full row-start-2 min-w-0 text-sm text-fg-muted tabular-nums @min-[760px]/workspace:col-span-1 @min-[760px]/workspace:col-start-3 @min-[760px]/workspace:row-start-1">
+      {done ? (
+        <span className="inline-flex items-center gap-1.5 font-semibold text-habit-ink">
+          <CheckCircle size={16} /> Done
+        </span>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {next ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 font-medium text-fg">
+                  <Clock size={14} className="text-fg-muted" />
+                  {new Date(next.start).toLocaleString([], {
+                    weekday: "short", hour: "numeric", minute: "2-digit",
+                  })}
+                </span>
+                <span>·</span>
+                <span>{blocks.length} {blocks.length === 1 ? "block" : "blocks"}</span>
+                <span className="ml-auto font-semibold text-fg">
+                  {formatDuration(scheduled)}{scheduled !== demand && ` of ${formatDuration(demand)}`}
+                </span>
+              </>
+            ) : (
+              <span className="font-semibold text-critical-ink">Not placed</span>
+            )}
+          </div>
+          <div className="mt-1.5 flex items-center gap-3">
+            <div
+              role="progressbar"
+              aria-label={`Scheduled time for ${intent.title}`}
+              aria-valuenow={percent}
+              className="h-2.5 grow overflow-hidden rounded-full bg-sunk"
+            >
+              <motion.div
+                initial={false}
+                animate={{ scaleX: percent / 100 }}
+                className={`h-full origin-left rounded-full ${progressTone[intent.kind]}`}
+              />
+            </div>
+            <span className="min-w-10 text-right text-[13px] font-semibold">{percent}%</span>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function CompletionNotice({ title, onUndo, onDismiss }: {
+  title: string; onUndo: () => void; onDismiss: () => void;
+}) {
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+
+  useEffect(() => {
+    if (hover || focus) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function reset() {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(onDismiss, 6000);
+    }
+    reset();
+    document.addEventListener("visibilitychange", reset);
+    return () => {
+      document.removeEventListener("visibilitychange", reset);
+      clearTimeout(timer);
+    };
+  }, [hover, focus, onDismiss]);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={() => setFocus(false)}
+      className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 z-40 flex w-max max-w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 items-center gap-3 rounded-2xl border border-line bg-surface py-1.5 pr-2 pl-4 text-sm shadow-pop lg:bottom-6"
+    >
+      <CheckCircle size={18} className="shrink-0 text-habit" />
+      <span role="status" className="truncate font-medium text-fg">Done · {title}</span>
+      <button type="button" onClick={onUndo} className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-[10px] px-2 font-semibold text-ai-ink hover:bg-ai-soft">
+        <Undo2 size={15} /> Undo
+      </button>
+      <button type="button" aria-label="Dismiss" onClick={onDismiss} className="grid size-9 shrink-0 place-items-center rounded-[10px] text-fg-muted hover:bg-sunk">
+        <X size={15} />
+      </button>
+    </motion.div>
   );
 }

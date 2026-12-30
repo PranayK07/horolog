@@ -1,8 +1,10 @@
 "use client"
 
-import React, { useState, useCallback, useMemo } from "react"
+import React, { useState, useMemo, useEffect } from "react"
+import { motion, useReducedMotion } from "framer-motion"
+import { tone } from "@/app/lib/calendarEvents"
+import { CalendarViews, dateKey, shiftDay, weekStart, type CalendarView } from "./calendar-views"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -15,8 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Badge } from "@/components/ui/badge"
-import { ChevronLeft, ChevronRight, Plus, Calendar, Clock, Grid3x3, List, Search, Filter, X } from "lucide-react"
+import { ChevronLeft, ChevronRight, Plus, CalendarDays, Search, SlidersHorizontal, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import {
   DropdownMenu,
@@ -26,8 +27,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Glyph } from "@/app/components/Glyph"
-import { FILL, RULE } from "@/app/components/Grid"
 import type { IntentKind, Priority, Repeat } from "@/app/lib/api"
 
 export interface Event {
@@ -43,17 +42,13 @@ export interface Event {
   readOnly?: boolean
   attendees?: string[]
   tags?: string[]
-  /** When set, the card renders the same Glyph + accent-tint left-rule
-   *  system every other view (Grid, Inbox, Analytics) uses for priority and
-   *  kind, instead of the generic named `color`. Left unset for an event
-   *  with no priority of its own (a real, external, immovable meeting) —
-   *  see `busyToEvents` in `app/planner/page.tsx`. */
   priority?: Priority
   kind?: IntentKind
 }
 
 export interface CalendarActions {
-  openExact: (date: string) => void
+  selectedDay: () => string | undefined
+  openExact: (date: string, opener: HTMLElement | null) => void
   showDay: (date: string) => void
 }
 
@@ -68,6 +63,7 @@ export interface EventManagerProps {
   colors?: { name: string; value: string; bg: string; text: string }[]
   defaultView?: "month" | "week" | "day" | "list"
   className?: string
+  loading?: boolean
   availableTags?: string[]
 }
 
@@ -96,11 +92,33 @@ export function EventManager({
   categories = ["Meeting", "Task", "Reminder", "Personal"],
   colors = defaultColors,
   defaultView = "month",
+  loading = false,
   className,
   availableTags = ["Important", "Urgent", "Work", "Personal", "Team", "Client"],
 }: EventManagerProps) {
-  const [currentDate, setCurrentDate] = useState(new Date())
-  const [view, setView] = useState<"month" | "week" | "day" | "list">(defaultView)
+  const [currentDate, setCurrentDate] = useState(() => new Date())
+  const [now, setNow] = useState<Date | null>(null)
+  const [view, setView] = useState<CalendarView>(defaultView)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const reduceMotion = useReducedMotion()
+  const searchTrigger = React.useRef<HTMLButtonElement>(null)
+  const filterTrigger = React.useRef<HTMLButtonElement>(null)
+  const calendarHeading = React.useRef<HTMLHeadingElement>(null)
+  const focusHeading = React.useRef(false)
+  const dialogHeading = React.useRef<HTMLHeadingElement>(null)
+  const newEventButton = React.useRef<HTMLButtonElement>(null)
+  const editorOpener = React.useRef<HTMLElement | null>(null)
+  const viewGroup = React.useId()
+  useEffect(() => {
+    // Select the initial view once, using the browser's local clock and
+    // viewport. Resizing while working should never discard the chosen view.
+    const localNow = new Date()
+    setNow(localNow)
+    setCurrentDate(localNow)
+    if (window.matchMedia("(max-width: 639px)").matches) setView("list")
+    const timer = setInterval(() => setNow(new Date()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
   const [selectedEvent, setSelectedEvent] = useState<Event | null>(null)
   const [confirmSeries, setConfirmSeries] = useState(false)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
@@ -120,7 +138,9 @@ export function EventManager({
   }
   const [draft, setDraft] = useState(emptyDraft)
 
-  function openEditor(event?: Event, day?: string) {
+  function openEditor(event?: Event, day?: string, hour = 9, opener?: HTMLElement | null) {
+    const active = opener ?? document.activeElement
+    editorOpener.current = active instanceof HTMLElement && active !== document.body ? active : newEventButton.current
     setFormError("")
     setConfirmSeries(false)
     setSelectedEvent(event ?? null)
@@ -132,16 +152,34 @@ export function EventManager({
       color: event.color,
       category: event.category ?? emptyDraft.category,
       tags: event.tags ?? [],
-    } : day ? { ...emptyDraft, start: day + "T09:00", end: day + "T10:00" } : emptyDraft)
+    } : day ? {
+      ...emptyDraft,
+      start: day + "T" + String(hour).padStart(2, "0") + ":00",
+      end: hour === 23
+        ? dateKey(shiftDay(new Date(day + "T12:00"), 1)) + "T00:00"
+        : day + "T" + String(hour + 1).padStart(2, "0") + ":00",
+    } : emptyDraft)
     setIsDialogOpen(true)
   }
 
+  // Only transfer focus when the invoking control vanishes with its view.
+  // Segmented controls and the post-save dialog flow manage their own focus.
+  React.useLayoutEffect(() => {
+    if (focusHeading.current) {
+      focusHeading.current = false
+      calendarHeading.current?.focus()
+    }
+  }, [view])
+
+  function showDay(date: Date) {
+    setCurrentDate(date)
+    setView("day")
+  }
+
   React.useImperativeHandle(calendarRef, () => ({
-    openExact: (day: string) => openEditor(undefined, day),
-    showDay: (day: string) => {
-      setCurrentDate(new Date(day + "T12:00"))
-      setView("day")
-    },
+    selectedDay: () => view === "day" ? dateKey(currentDate) : undefined,
+    openExact: (day, opener) => openEditor(undefined, day, 9, opener),
+    showDay: (day: string) => showDay(new Date(day + "T12:00")),
   }))
 
   const [searchQuery, setSearchQuery] = useState("")
@@ -180,12 +218,13 @@ export function EventManager({
       }
 
       return true
-    })
+    }).sort((a, b) => a.startTime.getTime() - b.startTime.getTime())
   }, [events, searchQuery, selectedColors, selectedTags, selectedCategories])
 
   const hasActiveFilters = selectedColors.length > 0 || selectedTags.length > 0 || selectedCategories.length > 0
 
   const clearFilters = () => {
+    filterTrigger.current?.focus()
     setSelectedColors([])
     setSelectedTags([])
     setSelectedCategories([])
@@ -254,497 +293,211 @@ export function EventManager({
     openEditor({ ...draggedEvent, startTime, endTime: new Date(startTime.getTime() + duration) })
   }
 
-  const navigateDate = useCallback(
-    (direction: "prev" | "next") => {
-      setCurrentDate((prev) => {
-        const newDate = new Date(prev)
-        if (view === "month") {
-          newDate.setMonth(prev.getMonth() + (direction === "next" ? 1 : -1))
-        } else if (view === "week") {
-          newDate.setDate(prev.getDate() + (direction === "next" ? 7 : -7))
-        } else if (view === "day") {
-          newDate.setDate(prev.getDate() + (direction === "next" ? 1 : -1))
-        }
-        return newDate
-      })
-    },
-    [view],
-  )
+  function navigateDate(direction: -1 | 1) {
+    if (view === "month") {
+      // Clamp Jan 31 to Feb 28/29 instead of silently skipping a month.
+      const month = currentDate.getMonth() + direction
+      const year = currentDate.getFullYear()
+      const last = new Date(year, month + 1, 0).getDate()
+      setCurrentDate(new Date(year, month, Math.min(currentDate.getDate(), last)))
+    } else {
+      setCurrentDate(shiftDay(currentDate, direction * (view === "week" ? 7 : 1)))
+    }
+  }
 
-  const fallbackColor = colors[0] ?? { name: "Blue", value: "blue", bg: "bg-blue-500", text: "text-blue-700" }
-  const getColorClasses = useCallback(
-    (colorValue: string): { name: string; value: string; bg: string; text: string } => {
-      const color = colors.find((c) => c.value === colorValue)
-      return color ?? fallbackColor
-    },
-    [colors, fallbackColor],
-  )
+  function closeSearch() {
+    setSearchOpen(false)
+    setSearchQuery("")
+    searchTrigger.current?.focus()
+  }
+
+  const groups = [
+    { title: "Colors", options: colors, selected: selectedColors, update: setSelectedColors },
+    { title: "Categories", options: categories.map(name => ({ name, value: name, bg: "" })), selected: selectedCategories, update: setSelectedCategories },
+    { title: "Tags", options: availableTags.map(name => ({ name, value: name, bg: "" })), selected: selectedTags, update: setSelectedTags },
+  ]
+  const count = selectedCategories.length + selectedTags.length + selectedColors.length
+  const title = view === "month" ? currentDate.toLocaleDateString("en-US", { month: "long", year: "numeric" })
+    : view === "day" ? currentDate.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" })
+    : view === "week" ? "Week of " + weekStart(currentDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+    : "All Events"
+
+  if (!now || loading) {
+    return (
+      <div aria-busy="true" aria-label="Loading calendar" className="overflow-hidden rounded-panel border border-line bg-surface">
+        <div className="m-4 flex justify-between motion-safe:animate-pulse"><div className="h-9 w-32 rounded-xl bg-sunk" /><div className="h-9 w-1/3 rounded-xl bg-sunk" /></div>
+        <div className="hidden grid-cols-7 border-t border-line sm:grid">
+          {Array.from({length: 42}, (_, i) => <div key={i} className="h-[72px] border-r border-b border-line" />)}
+        </div>
+        <div className="space-y-3 p-panel motion-safe:animate-pulse sm:hidden">
+          {Array.from({length: 4}, (_, i) => <div key={i} className="h-24 rounded-panel-inner bg-sunk" />)}
+        </div>
+      </div>
+    )
+  }
 
   return (
-    <div className={cn("flex flex-col gap-4", className)}>
-      {/* Header */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
-          <h2 className="text-xl font-semibold sm:text-2xl">
-            {view === "month" &&
-              currentDate.toLocaleDateString("en-US", {
-                month: "long",
-                year: "numeric",
-              })}
-            {view === "week" &&
-              `Week of ${currentDate.toLocaleDateString("en-US", {
-                month: "short",
-                day: "numeric",
-              })}`}
-            {view === "day" &&
-              currentDate.toLocaleDateString("en-US", {
-                weekday: "long",
-                month: "long",
-                day: "numeric",
-                year: "numeric",
-              })}
-            {view === "list" && "All Events"}
+    <div className={cn("@container/calendar min-w-0 overflow-hidden rounded-panel border border-line bg-surface shadow-lg", className)}>
+      <div className="flex flex-wrap items-center justify-between gap-2.5 p-panel">
+        <div className="flex flex-1 basis-full items-center justify-between gap-2 @[685px]/calendar:basis-auto @[685px]/calendar:justify-start @[850px]/calendar:gap-3">
+          <h2 ref={calendarHeading} tabIndex={-1} aria-live="polite" className="text-lg font-semibold leading-tight tracking-tight tabular @[850px]/calendar:text-section">
+            {title}
           </h2>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="icon" onClick={() => navigateDate("prev")} className="h-8 w-8">
-              <ChevronLeft className="h-4 w-4" />
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setCurrentDate(new Date())}>
-              Today
-            </Button>
-            <Button variant="outline" size="icon" onClick={() => navigateDate("next")} className="h-8 w-8">
-              <ChevronRight className="h-4 w-4" />
-            </Button>
-          </div>
+          {view !== "list" && (
+            <div className="flex shrink-0 items-center">
+              <Button variant="ghost" size="icon" aria-label={`Previous ${view}`} onClick={() => navigateDate(-1)} className="size-9">
+                <ChevronLeft />
+              </Button>
+              <Button variant="outline" onClick={() => setCurrentDate(new Date())} className="h-8 rounded-lg px-2.5 text-caption">
+                Today
+              </Button>
+              <Button variant="ghost" size="icon" aria-label={`Next ${view}`} onClick={() => navigateDate(1)} className="size-9">
+                <ChevronRight />
+              </Button>
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          {/* Mobile: Select dropdown */}
-          <div className="sm:hidden">
-            <Select value={view} onValueChange={(value: any) => setView(value)}>
-              <SelectTrigger className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="month">
-                  <div className="flex items-center gap-2">
-                    <Calendar className="h-4 w-4" />
-                    Month View
-                  </div>
-                </SelectItem>
-                <SelectItem value="week">
-                  <div className="flex items-center gap-2">
-                    <Grid3x3 className="h-4 w-4" />
-                    Week View
-                  </div>
-                </SelectItem>
-                <SelectItem value="day">
-                  <div className="flex items-center gap-2">
-                    <Clock className="h-4 w-4" />
-                    Day View
-                  </div>
-                </SelectItem>
-                <SelectItem value="list">
-                  <div className="flex items-center gap-2">
-                    <List className="h-4 w-4" />
-                    List View
-                  </div>
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+        <div role="group" aria-label="Calendar view" className="flex w-full items-center rounded-control border border-line bg-sunk p-control sm:w-auto">
+          {(["month", "week", "day", "list"] as const).map(option => (
+            <button key={option} type="button" aria-pressed={view === option} onClick={() => setView(option)}
+              className={cn("relative flex h-10 flex-1 items-center justify-center rounded-control-inner px-2 @[850px]/calendar:px-3 text-caption font-medium transition-colors sm:h-8",
+                option === view ? "text-accent" : "text-fg-muted hover:text-fg")}>
+              {option === view && (
+                <motion.span layoutId={viewGroup} aria-hidden
+                  className="absolute inset-0 rounded-control-inner bg-surface shadow-sm ring-1 ring-line"
+                  transition={reduceMotion ? {duration: 0} : {type:"spring", stiffness:530, damping:35}} />
+              )}
+              <span className="relative">{option.charAt(0).toUpperCase() + option.slice(1)}</span>
+            </button>
+          ))}
+        </div>
 
-          {/* Desktop: Button group */}
-          <div className="hidden sm:flex items-center gap-1 rounded-lg border bg-background p-1">
-            <Button
-              variant={view === "month" ? "secondary" : "ghost"}
-              size="sm"
-              onClick={() => setView("month")}
-              className="h-8"
-            >
-              <Calendar className="h-4 w-4" />
-              <span className="ml-1">Month</span>
-            </Button>
-            <Button
-              variant={view === "week" ? "secondary" : "ghost"}
-              size="sm"
-              onClick={() => setView("week")}
-              className="h-8"
-            >
-              <Grid3x3 className="h-4 w-4" />
-              <span className="ml-1">Week</span>
-            </Button>
-            <Button
-              variant={view === "day" ? "secondary" : "ghost"}
-              size="sm"
-              onClick={() => setView("day")}
-              className="h-8"
-            >
-              <Clock className="h-4 w-4" />
-              <span className="ml-1">Day</span>
-            </Button>
-            <Button
-              variant={view === "list" ? "secondary" : "ghost"}
-              size="sm"
-              onClick={() => setView("list")}
-              className="h-8"
-            >
-              <List className="h-4 w-4" />
-              <span className="ml-1">List</span>
-            </Button>
-          </div>
-
-          <Button
-            onClick={() => onPlanDay ? onPlanDay(localInput(currentDate).slice(0, 10)) : openEditor()}
-            variant={onPlanDay ? "outline" : "default"}
-            className="w-full sm:w-auto"
-          >
-            <Plus className="mr-2 h-4 w-4" />
-            New Event
+        <div className="flex flex-1 items-center gap-1 sm:flex-none">
+          <Button ref={searchTrigger} variant="ghost" size="icon" aria-label="Search events" title="Search events"
+            aria-expanded={searchOpen} onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}
+            className={cn("size-10", searchOpen && "bg-ai-soft text-ai-ink")}>
+            <Search />
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button ref={filterTrigger} variant="ghost" title="Filter events" aria-label={count ? `Filters ${count} active` : "Filters"} className={cn("h-10 px-3", hasActiveFilters && "bg-ai-soft text-ai-ink")}>
+                <SlidersHorizontal />
+                <span className="sm:hidden">Filters</span>
+                {hasActiveFilters && <span>{count}</span>}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-h-[min(60dvh,var(--radix-dropdown-menu-content-available-height))] w-56 overflow-y-auto overscroll-contain rounded-xl border-line bg-surface p-1.5 shadow-lg">
+              {groups.map((group, i) => (
+                <React.Fragment key={group.title}>
+                  {i > 0 && <DropdownMenuSeparator />}
+                  <DropdownMenuLabel className="text-xs font-semibold text-fg-muted">{group.title}</DropdownMenuLabel>
+                  {group.options.map(option => (
+                    <DropdownMenuCheckboxItem key={option.value}
+                      className="min-h-9 cursor-pointer rounded-lg gap-2 focus:bg-ai-soft focus:text-ai-ink"
+                      checked={group.selected.includes(option.value)} onSelect={e => e.preventDefault()}
+                      onCheckedChange={checked => group.update(prev => checked ? [...prev, option.value] : prev.filter(value => value !== option.value))}>
+                      {option.bg && <span className={cn("size-2.5 rounded-full", option.bg)} />}
+                      {option.name}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </React.Fragment>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button ref={newEventButton} onClick={() => openEditor(undefined, dateKey(view === "list" ? new Date() : currentDate))}
+            aria-label="New Event" title="New Event" disabled={!onEventCreate}
+            className="ml-auto h-10 px-3 text-caption sm:ml-1" variant="outline">
+            <Plus /> <span className="@[685px]/calendar:hidden @[850px]/calendar:inline">New Event</span>
           </Button>
         </div>
       </div>
 
-      <div className="flex flex-col gap-2">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder="Search events..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-9"
-          />
-          {searchQuery && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2"
-              onClick={() => setSearchQuery("")}
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          )}
+      {searchOpen && (
+        <div className="flex items-center gap-2 px-3 pb-3 sm:px-4">
+          <Input placeholder="Search events..." aria-label="Search events" autoFocus leftIcon={<Search />}
+            value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === "Escape") closeSearch() }} />
+          <Button size="icon" variant="ghost" aria-label="Close search" className="size-9 shrink-0" onClick={closeSearch}><X /></Button>
         </div>
-
-        {/* Mobile: Horizontal scroll with full-length buttons */}
-        <div className="sm:hidden -mx-4 px-4">
-          <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
-            {/* Color Filter */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-2 whitespace-nowrap flex-shrink-0 bg-transparent">
-                  <Filter className="h-4 w-4" />
-                  Colors
-                  {selectedColors.length > 0 && (
-                    <Badge variant="secondary" className="ml-1 h-5 px-1.5">
-                      {selectedColors.length}
-                    </Badge>
-                  )}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-48 bg-white">
-                <DropdownMenuLabel>Filter by Color</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                {colors.map((color) => (
-                  <DropdownMenuCheckboxItem
-                    key={color.value}
-                    checked={selectedColors.includes(color.value)}
-                    onCheckedChange={(checked) => {
-                      setSelectedColors((prev) =>
-                        checked ? [...prev, color.value] : prev.filter((c) => c !== color.value),
-                      )
-                    }}
-                  >
-                    <div className="flex items-center gap-2">
-                      <div className={cn("h-3 w-3 rounded", color.bg)} />
-                      {color.name}
-                    </div>
-                  </DropdownMenuCheckboxItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            {/* Tag Filter */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-2 whitespace-nowrap flex-shrink-0 bg-transparent">
-                  <Filter className="h-4 w-4" />
-                  Tags
-                  {selectedTags.length > 0 && (
-                    <Badge variant="secondary" className="ml-1 h-5 px-1.5">
-                      {selectedTags.length}
-                    </Badge>
-                  )}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-48 bg-white">
-                <DropdownMenuLabel>Filter by Tag</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                {availableTags.map((tag) => (
-                  <DropdownMenuCheckboxItem
-                    key={tag}
-                    checked={selectedTags.includes(tag)}
-                    onCheckedChange={(checked) => {
-                      setSelectedTags((prev) => (checked ? [...prev, tag] : prev.filter((t) => t !== tag)))
-                    }}
-                  >
-                    {tag}
-                  </DropdownMenuCheckboxItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            {/* Category Filter */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-2 whitespace-nowrap flex-shrink-0 bg-transparent">
-                  <Filter className="h-4 w-4" />
-                  Categories
-                  {selectedCategories.length > 0 && (
-                    <Badge variant="secondary" className="ml-1 h-5 px-1.5">
-                      {selectedCategories.length}
-                    </Badge>
-                  )}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-48 bg-white">
-                <DropdownMenuLabel>Filter by Category</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                {categories.map((category) => (
-                  <DropdownMenuCheckboxItem
-                    key={category}
-                    checked={selectedCategories.includes(category)}
-                    onCheckedChange={(checked) => {
-                      setSelectedCategories((prev) =>
-                        checked ? [...prev, category] : prev.filter((c) => c !== category),
-                      )
-                    }}
-                  >
-                    {category}
-                  </DropdownMenuCheckboxItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            {hasActiveFilters && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={clearFilters}
-                className="gap-2 whitespace-nowrap flex-shrink-0"
-              >
-                <X className="h-4 w-4" />
-                Clear Filters
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Desktop: Original layout */}
-        <div className="hidden sm:flex items-center gap-2">
-          {/* Color Filter */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="gap-2 bg-transparent">
-                <Filter className="h-4 w-4" />
-                Colors
-                {selectedColors.length > 0 && (
-                  <Badge variant="secondary" className="ml-1 h-5 px-1">
-                    {selectedColors.length}
-                  </Badge>
-                )}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48 bg-white">
-              <DropdownMenuLabel>Filter by Color</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {colors.map((color) => (
-                <DropdownMenuCheckboxItem
-                  key={color.value}
-                  checked={selectedColors.includes(color.value)}
-                  onCheckedChange={(checked) => {
-                    setSelectedColors((prev) =>
-                      checked ? [...prev, color.value] : prev.filter((c) => c !== color.value),
-                    )
-                  }}
-                >
-                  <div className="flex items-center gap-2">
-                    <div className={cn("h-3 w-3 rounded", color.bg)} />
-                    {color.name}
-                  </div>
-                </DropdownMenuCheckboxItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {/* Tag Filter */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="gap-2 bg-transparent">
-                <Filter className="h-4 w-4" />
-                Tags
-                {selectedTags.length > 0 && (
-                  <Badge variant="secondary" className="ml-1 h-5 px-1">
-                    {selectedTags.length}
-                  </Badge>
-                )}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48 bg-white">
-              <DropdownMenuLabel>Filter by Tag</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {availableTags.map((tag) => (
-                <DropdownMenuCheckboxItem
-                  key={tag}
-                  checked={selectedTags.includes(tag)}
-                  onCheckedChange={(checked) => {
-                    setSelectedTags((prev) => (checked ? [...prev, tag] : prev.filter((t) => t !== tag)))
-                  }}
-                >
-                  {tag}
-                </DropdownMenuCheckboxItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {/* Category Filter */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="gap-2 bg-transparent">
-                <Filter className="h-4 w-4" />
-                Categories
-                {selectedCategories.length > 0 && (
-                  <Badge variant="secondary" className="ml-1 h-5 px-1">
-                    {selectedCategories.length}
-                  </Badge>
-                )}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48 bg-white">
-              <DropdownMenuLabel>Filter by Category</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {categories.map((category) => (
-                <DropdownMenuCheckboxItem
-                  key={category}
-                  checked={selectedCategories.includes(category)}
-                  onCheckedChange={(checked) => {
-                    setSelectedCategories((prev) =>
-                      checked ? [...prev, category] : prev.filter((c) => c !== category),
-                    )
-                  }}
-                >
-                  {category}
-                </DropdownMenuCheckboxItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {hasActiveFilters && (
-            <Button variant="ghost" size="sm" onClick={clearFilters} className="gap-2">
-              <X className="h-4 w-4" />
-              Clear
-            </Button>
-          )}
-        </div>
-      </div>
-
+      )}
       {hasActiveFilters && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm text-muted-foreground">Active filters:</span>
-          {selectedColors.map((colorValue) => {
-            const color = getColorClasses(colorValue)
-            return (
-              <Badge key={colorValue} variant="secondary" className="gap-1">
-                <div className={cn("h-2 w-2 rounded-full", color.bg)} />
-                {color.name}
-                <button
-                  onClick={() => setSelectedColors((prev) => prev.filter((c) => c !== colorValue))}
-                  aria-label={`Remove ${color.name} filter`}
-                  className="ml-1 hover:text-foreground"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </Badge>
-            )
-          })}
-          {selectedTags.map((tag) => (
-            <Badge key={tag} variant="secondary" className="gap-1">
-              {tag}
-              <button
-                onClick={() => setSelectedTags((prev) => prev.filter((t) => t !== tag))}
-                aria-label={`Remove ${tag} filter`}
-                className="ml-1 hover:text-foreground"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </Badge>
-          ))}
-          {selectedCategories.map((category) => (
-            <Badge key={category} variant="secondary" className="gap-1">
-              {category}
-              <button
-                onClick={() => setSelectedCategories((prev) => prev.filter((c) => c !== category))}
-                aria-label={`Remove ${category} filter`}
-                className="ml-1 hover:text-foreground"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </Badge>
-          ))}
+        <div aria-label="Active filters" role="group" className="flex flex-wrap items-center gap-related px-4 pb-3 text-caption text-fg-muted">
+          {groups.map(group => group.options.filter(option => group.selected.includes(option.value)).map(option => (
+            <button key={group.title + option.value} type="button" aria-label={`Remove ${option.name} filter`}
+              className="flex items-center gap-1.5 rounded-lg bg-ai-soft px-2.5 py-1.5 font-medium text-ai-ink"
+              onClick={e => {
+                // Keep adjacent removals reachable. The final sibling is Clear,
+                // which also disappears when the last filter is removed.
+                const button = e.currentTarget
+                const neighbor = button.previousElementSibling ?? button.nextElementSibling
+                if (count > 1 && neighbor instanceof HTMLButtonElement) neighbor.focus()
+                else filterTrigger.current?.focus()
+                group.update(prev => prev.filter(value => value !== option.value))
+              }}>
+              {option.bg && <span className={cn("size-2 rounded-full", option.bg)} />}
+              {option.name}<X size={12} />
+            </button>
+          )))}
+          <button type="button" className="px-2 underline" onClick={clearFilters}>Clear</button>
+        </div>
+      )}
+      {(hasActiveFilters || searchQuery) && (
+        <div role="status" className="flex flex-wrap items-center gap-related px-4 pb-3 text-caption font-medium text-fg-muted">
+          {filteredEvents.length} matching {filteredEvents.length === 1 ? "event" : "events"}
+          {view !== "list" && <button type="button" className="text-accent underline" onClick={() => {
+            focusHeading.current = true
+            setView("list")
+          }}>View results</button>}
         </div>
       )}
 
-      {/* Calendar Views - Pass filteredEvents instead of events */}
-      {view === "month" && (
-        <MonthView
-          onPlanDay={onPlanDay}
-          currentDate={currentDate}
-          events={filteredEvents}
-          onEventClick={openEditor}
-          onDragStart={handleDragStart}
-          onDragEnd={handleDragEnd}
-          onDrop={handleDrop}
-          getColorClasses={getColorClasses}
-        />
-      )}
-
-      {view === "week" && (
-        <WeekView
-          currentDate={currentDate}
-          events={filteredEvents}
-          onEventClick={openEditor}
-          onDragStart={handleDragStart}
-          onDragEnd={handleDragEnd}
-          onDrop={handleDrop}
-          getColorClasses={getColorClasses}
-        />
-      )}
-
-      {view === "day" && (
-        <DayView
-          currentDate={currentDate}
-          events={filteredEvents}
-          onEventClick={openEditor}
-          onDragStart={handleDragStart}
-          onDragEnd={handleDragEnd}
-          onDrop={handleDrop}
-          getColorClasses={getColorClasses}
-        />
-      )}
-
-      {view === "list" && (
-        <ListView
-          events={filteredEvents}
-          onEventClick={openEditor}
-          getColorClasses={getColorClasses}
-        />
-      )}
+      <motion.div
+        key={view + dateKey(currentDate)}
+        className="border-t border-line"
+        initial={reduceMotion ? false : {opacity: 0.55, y: 3}}
+        animate={{opacity: 1, y: 0}}
+        transition={{duration: 0.16, ease: "easeOut"}}
+      >
+        <CalendarViews view={view} events={filteredEvents} currentDate={currentDate} now={now}
+          onEventClick={openEditor} onPlanDay={onPlanDay}
+          onOpenDay={day => {
+            focusHeading.current = true
+            showDay(day)
+          }}
+          onCreateAt={onEventCreate ? (day, hour) => openEditor(undefined, day, hour) : undefined}
+          onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDrop={handleDrop} dragging={draggedEvent} />
+      </motion.div>
 
       {/* Event Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={(open) => { if (!saving) setIsDialogOpen(open) }}>
-        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto bg-white">
-          <DialogHeader>
-            <DialogTitle>{isCreating ? "Create Event" : canEdit ? "Edit Event" : "Event Details"}</DialogTitle>
+        <DialogContent closeDisabled={saving}
+          className="max-h-[92dvh] rounded-panel p-4 sm:p-6"
+          onCloseAutoFocus={e => {
+            // Saving or deleting may have removed the original calendar cell.
+            const opener = editorOpener.current
+            editorOpener.current = null
+            const destination = opener?.isConnected ? opener : newEventButton.current
+            if (destination) {
+              e.preventDefault()
+              destination.focus({ preventScroll: true })
+            }
+          }}
+          onOpenAutoFocus={e => {
+            // Never land on the destructive action when there are no inputs.
+            if (!canEdit && dialogHeading.current) {
+              e.preventDefault()
+              dialogHeading.current.focus()
+            }
+          }}
+        >
+          <DialogHeader className="pr-6 text-left">
+            <DialogTitle ref={dialogHeading} tabIndex={-1} className="flex items-center gap-2.5 text-section">
+              <span className="grid size-9 place-items-center rounded-xl bg-fixed-soft text-fixed-ink">
+                <CalendarDays size={19} aria-hidden />
+              </span>
+              {isCreating ? "Create Event" : canEdit ? "Edit Event" : "Event Details"}
+            </DialogTitle>
             <DialogDescription>
               {selectedEvent?.series
                 ? `Weekly series · ${selectedEvent.series.count} occurrences · ${selectedEvent.series.timezone}`
@@ -756,84 +509,92 @@ export function EventManager({
             </DialogDescription>
           </DialogHeader>
 
-          <fieldset disabled={!canEdit || saving} className="space-y-4 min-w-0">
-            <div className="space-y-2">
-              <Label htmlFor="title">Title</Label>
-              <Input id="title" value={draft.title} maxLength={200} placeholder="Event title"
-                onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="description">Description</Label>
-              <Textarea id="description" maxLength={8192} rows={3} value={draft.description} placeholder="Event description"
-                onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="startTime">Start Time</Label>
-              <Input id="startTime" type="datetime-local" value={draft.start}
-                onChange={(e) => setDraft({ ...draft, start: e.target.value })} />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="endTime">End Time</Label>
-              <Input id="endTime" type="datetime-local" value={draft.end}
-                onChange={(e) => setDraft({ ...draft, end: e.target.value })} />
-            </div>
-            <div className="grid grid-cols-2 gap-4">
+          {!canEdit && selectedEvent ? (
+            <EventSummary event={selectedEvent} priority={colors.find(color => color.value === draft.color)?.name} />
+          ) : (
+            <fieldset disabled={saving} className="min-w-0 space-y-4 tabular">
               <div className="space-y-2">
-                <Label htmlFor="category">Category</Label>
-                <Select disabled={!canEdit || saving} value={draft.category}
-                  onValueChange={(value) => setDraft({ ...draft, category: value })}>
-                  <SelectTrigger id="category" className="bg-white"><SelectValue /></SelectTrigger>
-                  <SelectContent className="bg-white z-[999]">
-                    {categories.filter((cat) => !canEdit || cat !== "External").map((cat) => (
-                      <SelectItem key={cat} value={cat}>{cat}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Label htmlFor="title">Title</Label>
+                <Input id="title" value={draft.title} maxLength={200} placeholder="Event title"
+                  onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="color">Color</Label>
-                <Select disabled={!canEdit || saving} value={draft.color}
-                  onValueChange={(value) => setDraft({ ...draft, color: value })}>
-                  <SelectTrigger id="color" className="bg-white"><SelectValue /></SelectTrigger>
-                  <SelectContent className="bg-white z-[999]">
-                    {colors.filter((color) => !canEdit || color.value !== "slate").map((color) => (
-                      <SelectItem key={color.value} value={color.value}>
-                        <div className="flex items-center gap-2">
-                          <div className={cn("h-4 w-4 rounded", color.bg)} />
-                          {color.name}
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Label htmlFor="description">Description</Label>
+                <Textarea id="description" maxLength={8192} rows={3} value={draft.description} placeholder="Event description"
+                  onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
               </div>
-            </div>
-            <div className="space-y-2">
-              <Label>Tags</Label>
-              <div className="flex flex-wrap gap-2">
-                {(canEdit ? availableTags : draft.tags).map((tag) => {
-                  const active = draft.tags.includes(tag)
-                  return (
-                    <button key={tag} type="button" aria-pressed={active} onClick={() => setDraft({
-                      ...draft,
-                      tags: active ? draft.tags.filter((other) => other !== tag) : [...draft.tags, tag],
-                    })}>
-                      <Badge variant={active ? "default" : "outline"}>{tag}</Badge>
-                    </button>
-                  )
-                })}
+              <div className="space-y-2">
+                <Label htmlFor="startTime">Start Time</Label>
+                <Input id="startTime" type="datetime-local" value={draft.start}
+                  onChange={(e) => setDraft({ ...draft, start: e.target.value })} />
               </div>
-            </div>
-          </fieldset>
+              <div className="space-y-2">
+                <Label htmlFor="endTime">End Time</Label>
+                <Input id="endTime" type="datetime-local" value={draft.end}
+                  onChange={(e) => setDraft({ ...draft, end: e.target.value })} />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="category">Category</Label>
+                  <Select disabled={saving} value={draft.category}
+                    onValueChange={(value) => setDraft({ ...draft, category: value })}>
+                    <SelectTrigger id="category" className="bg-surface"><SelectValue /></SelectTrigger>
+                    <SelectContent className="bg-surface z-[999]">
+                      {categories.filter((cat) => cat !== "External").map((cat) => (
+                        <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="color">Priority color</Label>
+                  <Select disabled={saving} value={draft.color}
+                    onValueChange={(value) => setDraft({ ...draft, color: value })}>
+                    <SelectTrigger id="color" className="bg-surface"><SelectValue /></SelectTrigger>
+                    <SelectContent className="bg-surface z-[999]">
+                      {colors.filter((color) => color.value !== "slate").map((color) => (
+                        <SelectItem key={color.value} value={color.value}>
+                          <div className="flex items-center gap-2">
+                            <div className={cn("size-2.5 rounded-full", color.bg)} />
+                            {color.name}
+                          </div>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium">Tags</legend>
+                <div className="flex flex-wrap gap-related">
+                  {availableTags.map((tag) => {
+                    const active = draft.tags.includes(tag)
+                    return (
+                      <button key={tag} type="button" aria-pressed={active}
+                        className="min-h-8 rounded-control-inner border border-line-strong px-2.5 py-1 text-caption font-medium text-fg-muted transition-colors hover:bg-sunk aria-pressed:border-accent aria-pressed:bg-ai-soft aria-pressed:text-ai-ink pointer-coarse:min-h-11"
+                        onClick={() => setDraft({
+                        ...draft,
+                        tags: active ? draft.tags.filter((other) => other !== tag) : [...draft.tags, tag],
+                      })}>
+                        {tag}
+                      </button>
+                    )
+                  })}
+                </div>
+              </fieldset>
+            </fieldset>
+          )}
           {confirmSeries && selectedEvent?.series && (
-            <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">
+            <p role="alert" className="rounded-lg bg-danger-soft p-3 text-sm text-danger">
               Delete the entire “{selectedEvent.title}” series? This removes every occurrence, including those on the connected Horolog calendar.
             </p>
           )}
-          {formError && <p role="alert" className="text-sm text-danger">{formError}</p>}
-          <DialogFooter>
+          {formError && <p role="alert" className="text-sm text-danger [overflow-wrap:anywhere]">{formError}</p>}
+          <DialogFooter className="gap-2">
             {selectedEvent && !selectedEvent.readOnly && onEventDelete && (
-              <Button disabled={saving} variant="destructive" onClick={() => submit(true)}>
+              <Button disabled={saving} variant={confirmSeries ? "destructive" : "ghost"}
+                className={confirmSeries ? "" : "text-danger hover:bg-danger-soft hover:text-danger sm:mr-auto"}
+                onClick={() => submit(true)}>
                 {selectedEvent.series ? (confirmSeries ? "Confirm deletion" : "Delete series…") : canEdit ? "Delete" : "Delete task"}
               </Button>
             )}
@@ -852,626 +613,27 @@ export function EventManager({
   )
 }
 
-// EventCard component with hover effect
-function EventCard({
-  event,
-  onEventClick,
-  onDragStart,
-  onDragEnd,
-  getColorClasses,
-  variant = "default",
-}: {
-  event: Event
-  onEventClick: (event: Event) => void
-  onDragStart: (event: Event) => void
-  onDragEnd: () => void
-  getColorClasses: (color: string) => { bg: string; text: string }
-  variant?: "default" | "compact" | "detailed"
-}) {
-  const [isHovered, setIsHovered] = useState(false)
-  const colorClasses = getColorClasses(event.color)
-
-  // A block with a priority renders the same Glyph + accent-tint left-rule
-  // system Grid.tsx (the /time page) uses, instead of the generic named
-  // `color` — one source of truth for what priority/kind look like,
-  // wherever a block is drawn. An event with no priority (a real, external,
-  // immovable meeting) keeps the plain `colorClasses` treatment.
-  const priority = event.priority
-  const moved = event.tags?.includes("Moved") ?? false
-  const ruleColor = priority ? RULE[priority] : undefined
-  const priorityStyle: React.CSSProperties | undefined = priority
-    ? { backgroundColor: FILL[priority], borderLeft: `3px ${moved ? "dashed" : "solid"} ${RULE[priority]}` }
-    : undefined
-  const bgClass = priority ? undefined : colorClasses.bg
-  const textClass = priority ? "text-fg" : "text-white"
-
-  const formatTime = (date: Date) => {
-    return date.toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-    })
-  }
-
-  const getDuration = () => {
-    const diff = event.endTime.getTime() - event.startTime.getTime()
-    const hours = Math.floor(diff / (1000 * 60 * 60))
-    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60))
-    if (hours > 0) {
-      return `${hours}h ${minutes}m`
-    }
-    return `${minutes}m`
-  }
-
-  const dot = (size: "h-3 w-3" | "h-4 w-4") => (
-    <div
-      className={cn(size, "flex-shrink-0 rounded-full", !priority && colorClasses.bg)}
-      style={priority ? { background: ruleColor } : undefined}
-    />
-  )
-
-  const kindGlyph = (size: number) =>
-    event.kind && (
-      <span className="shrink-0" style={{ color: ruleColor }} aria-hidden>
-        <Glyph kind={event.kind} size={size} />
-      </span>
-    )
-
-  if (variant === "compact") {
-    return (
-      <div
-        draggable={!!event.editable}
-        onDragStart={() => onDragStart(event)}
-        onDragEnd={onDragEnd}
-        onClick={() => onEventClick(event)}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
-        className="relative cursor-pointer"
-      >
-        <div
-          style={priorityStyle}
-          className={cn(
-            "flex items-center gap-1 truncate rounded px-1.5 py-0.5 text-xs font-medium transition-all duration-300",
-            bgClass,
-            textClass,
-            "animate-in fade-in slide-in-from-top-1",
-            isHovered && "scale-105 shadow-lg z-10",
-          )}
-        >
-          {kindGlyph(10)}
-          <span className="truncate">{event.title}</span>
-        </div>
-        {isHovered && (
-          <div className="absolute left-0 top-full z-50 mt-1 w-64 animate-in fade-in slide-in-from-top-2 duration-200">
-            <Card className="border-2 p-3 shadow-xl bg-white text-fg">
-              <div className="space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <h4 className="font-semibold text-sm leading-tight text-fg">{event.title}</h4>
-                  {dot("h-3 w-3")}
-                </div>
-                {event.description && <p className="text-xs text-muted-foreground line-clamp-2">{event.description}</p>}
-                <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Clock className="h-3 w-3" />
-                  <span>
-                    {formatTime(event.startTime)} - {formatTime(event.endTime)}
-                  </span>
-                  <span className="text-[10px]">({getDuration()})</span>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {event.category && (
-                    <Badge variant="secondary" className="text-[10px] h-5">
-                      {event.category}
-                    </Badge>
-                  )}
-                  {event.tags?.map((tag) => (
-                    <Badge key={tag} variant="outline" className="text-[10px] h-5">
-                      {tag}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-            </Card>
-          </div>
-        )}
-      </div>
-    )
-  }
-
-  if (variant === "detailed") {
-    return (
-      <div
-        draggable={!!event.editable}
-        onDragStart={() => onDragStart(event)}
-        onDragEnd={onDragEnd}
-        onClick={() => onEventClick(event)}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
-        style={priorityStyle}
-        className={cn(
-          "cursor-pointer rounded-lg p-3 transition-all duration-300",
-          bgClass,
-          textClass,
-          "animate-in fade-in slide-in-from-left-2",
-          isHovered && "scale-[1.03] shadow-2xl ring-2 ring-black/10",
-        )}
-      >
-        <div className="flex items-center gap-1.5 font-semibold">
-          {kindGlyph(14)}
-          {event.title}
-        </div>
-        {event.description && (
-          <div className={cn("mt-1 text-sm line-clamp-2", priority ? "text-fg-muted" : "opacity-90")}>
-            {event.description}
-          </div>
-        )}
-        <div className={cn("mt-2 flex items-center gap-2 text-xs", priority ? "text-fg-muted" : "opacity-80")}>
-          <Clock className="h-3 w-3" />
-          {formatTime(event.startTime)} - {formatTime(event.endTime)}
-        </div>
-        {isHovered && (
-          <div className="mt-2 flex flex-wrap gap-1 animate-in fade-in slide-in-from-bottom-1 duration-200">
-            {event.category && (
-              <Badge variant="secondary" className="text-xs">
-                {event.category}
-              </Badge>
-            )}
-            {event.tags?.map((tag) => (
-              <Badge key={tag} variant="outline" className="text-xs">
-                {tag}
-              </Badge>
-            ))}
-          </div>
-        )}
-      </div>
-    )
-  }
-
+function EventSummary({event, priority}: {event: Event; priority?: string}) {
+  const color = tone(event)
+  const tags = event.tags?.filter(tag => tag !== priority && tag !== event.category)
+  const format = (date: Date) => date.toLocaleString("en-US", {dateStyle: "medium", timeStyle: "short"})
   return (
-    <div
-      draggable={!!event.editable}
-      onDragStart={() => onDragStart(event)}
-      onDragEnd={onDragEnd}
-      onClick={() => onEventClick(event)}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      className="relative"
-    >
-      <div
-        style={priorityStyle}
-        className={cn(
-          "flex items-center gap-1.5 cursor-pointer rounded px-2 py-1 text-xs font-medium transition-all duration-300",
-          bgClass,
-          textClass,
-          "animate-in fade-in slide-in-from-left-1",
-          isHovered && "scale-105 shadow-lg z-10",
-        )}
-      >
-        {kindGlyph(12)}
-        <div className="truncate">{event.title}</div>
+    <div className="min-w-0 space-y-4 text-sm [overflow-wrap:anywhere]">
+      <div className="rounded-xl border-l-4 p-3.5" style={{
+        color: `var(--color-${color}-ink)`,
+        background: `var(--color-${color}-soft)`,
+        borderColor: `var(--color-${color})`,
+      }}>
+        <h3 className="text-lg font-semibold">{event.title}</h3>
+        {event.description && <p className="mt-1 whitespace-pre-wrap">{event.description}</p>}
       </div>
-      {isHovered && (
-        <div className="absolute left-0 top-full z-50 mt-1 w-72 animate-in fade-in slide-in-from-top-2 duration-200">
-          <Card className="border-2 p-4 shadow-xl bg-white text-fg animate-in fade-in duration-100">
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <h4 className="font-semibold leading-tight text-fg">{event.title}</h4>
-                {dot("h-4 w-4")}
-              </div>
-              {event.description && <p className="text-sm text-muted-foreground">{event.description}</p>}
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Clock className="h-3.5 w-3.5" />
-                  <span>
-                    {formatTime(event.startTime)} - {formatTime(event.endTime)}
-                  </span>
-                  <span className="text-[10px]">({getDuration()})</span>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {event.category && (
-                    <Badge variant="secondary" className="text-xs">
-                      {event.category}
-                    </Badge>
-                  )}
-                  {event.tags?.map((tag) => (
-                    <Badge key={tag} variant="outline" className="text-xs">
-                      {tag}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </Card>
-        </div>
-      )}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 tabular-nums [&>dt]:text-fg-muted">
+        <dt>Start Time</dt><dd>{format(event.startTime)}</dd>
+        <dt>End Time</dt><dd>{format(event.endTime)}</dd>
+        {event.category && !event.kind && <><dt>Category</dt><dd>{event.category}</dd></>}
+        {priority && event.priority && <><dt>Priority</dt><dd>{priority}</dd></>}
+        {!!tags?.length && <><dt>Tags</dt><dd>{tags.join(" · ")}</dd></>}
+      </dl>
     </div>
-  )
-}
-
-// Month View Component
-function MonthView({
-  onPlanDay,
-  currentDate,
-  events,
-  onEventClick,
-  onDragStart,
-  onDragEnd,
-  onDrop,
-  getColorClasses,
-}: {
-  currentDate: Date
-  events: Event[]
-  onEventClick: (event: Event) => void
-  onDragStart: (event: Event) => void
-  onDragEnd: () => void
-  onPlanDay?: (date: string) => void
-  onDrop: (date: Date) => void
-  getColorClasses: (color: string) => { bg: string; text: string }
-}) {
-  const firstDayOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1)
-  const lastDayOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0)
-  const startDate = new Date(firstDayOfMonth)
-  startDate.setDate(startDate.getDate() - startDate.getDay())
-
-  const days = []
-  const currentDay = new Date(startDate)
-
-  for (let i = 0; i < 42; i++) {
-    days.push(new Date(currentDay))
-    currentDay.setDate(currentDay.getDate() + 1)
-  }
-
-  const getEventsForDay = (date: Date) => {
-    return events.filter((event) => {
-      const eventDate = new Date(event.startTime)
-      return (
-        eventDate.getDate() === date.getDate() &&
-        eventDate.getMonth() === date.getMonth() &&
-        eventDate.getFullYear() === date.getFullYear()
-      )
-    })
-  }
-
-  return (
-    <Card className="overflow-hidden bg-white">
-      <div className="grid grid-cols-7 border-b">
-        {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => (
-          <div key={day} className="border-r p-2 text-center text-xs font-medium last:border-r-0 sm:text-sm">
-            <span className="hidden sm:inline">{day}</span>
-            <span className="sm:hidden">{day.charAt(0)}</span>
-          </div>
-        ))}
-      </div>
-      <div className="grid grid-cols-7">
-        {days.map((day, index) => {
-          const dayEvents = getEventsForDay(day)
-          const isCurrentMonth = day.getMonth() === currentDate.getMonth()
-          const isToday = day.toDateString() === new Date().toDateString()
-
-          return (
-            <div
-              key={index}
-              className={cn(
-                "min-h-20 border-b border-r p-1 transition-colors last:border-r-0 sm:min-h-24 sm:p-2",
-                !isCurrentMonth && "bg-muted/30",
-                "hover:bg-accent/50",
-              )}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => onDrop(day)}
-            >
-              <button type="button" disabled={!onPlanDay}
-                aria-label={onPlanDay ? "Plan " + day.toLocaleDateString("en-US", { dateStyle: "long" }) : undefined}
-                onClick={() => onPlanDay?.(localInput(day).slice(0, 10))}
-                className={cn(
-                  "mb-1 flex h-5 w-5 items-center justify-center rounded-full text-xs sm:h-6 sm:w-6 sm:text-sm",
-                  onPlanDay && "cursor-pointer hover:ring-2 hover:ring-stone-400",
-                  isToday && "bg-primary text-primary-foreground font-semibold",
-                )}
-              >
-                {day.getDate()}
-              </button>
-              <div className="space-y-1">
-                {dayEvents.slice(0, 3).map((event) => (
-                  <EventCard
-                    key={event.id}
-                    event={event}
-                    onEventClick={onEventClick}
-                    onDragStart={onDragStart}
-                    onDragEnd={onDragEnd}
-                    getColorClasses={getColorClasses}
-                    variant="compact"
-                  />
-                ))}
-                {dayEvents.length > 3 && (
-                  <div className="text-[10px] text-muted-foreground sm:text-xs">+{dayEvents.length - 3} more</div>
-                )}
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </Card>
-  )
-}
-
-// Week View Component
-function WeekView({
-  currentDate,
-  events,
-  onEventClick,
-  onDragStart,
-  onDragEnd,
-  onDrop,
-  getColorClasses,
-}: {
-  currentDate: Date
-  events: Event[]
-  onEventClick: (event: Event) => void
-  onDragStart: (event: Event) => void
-  onDragEnd: () => void
-  onDrop: (date: Date, hour: number) => void
-  getColorClasses: (color: string) => { bg: string; text: string }
-}) {
-  const startOfWeek = new Date(currentDate)
-  startOfWeek.setDate(currentDate.getDate() - currentDate.getDay())
-
-  const weekDays = Array.from({ length: 7 }, (_, i) => {
-    const day = new Date(startOfWeek)
-    day.setDate(startOfWeek.getDate() + i)
-    return day
-  })
-
-  const hours = Array.from({ length: 24 }, (_, i) => i)
-
-  const getEventsForDayAndHour = (date: Date, hour: number) => {
-    return events.filter((event) => {
-      const eventDate = new Date(event.startTime)
-      const eventHour = eventDate.getHours()
-      return (
-        eventDate.getDate() === date.getDate() &&
-        eventDate.getMonth() === date.getMonth() &&
-        eventDate.getFullYear() === date.getFullYear() &&
-        eventHour === hour
-      )
-    })
-  }
-
-  return (
-    <Card className="overflow-auto bg-white">
-      <div className="grid grid-cols-8 border-b">
-        <div className="border-r p-2 text-center text-xs font-medium sm:text-sm">Time</div>
-        {weekDays.map((day) => (
-          <div
-            key={day.toISOString()}
-            className="border-r p-2 text-center text-xs font-medium last:border-r-0 sm:text-sm"
-          >
-            <div className="hidden sm:block">{day.toLocaleDateString("en-US", { weekday: "short" })}</div>
-            <div className="sm:hidden">{day.toLocaleDateString("en-US", { weekday: "narrow" })}</div>
-            <div className="text-[10px] text-muted-foreground sm:text-xs">
-              {day.toLocaleDateString("en-US", { month: "short", day: "numeric" })}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="grid grid-cols-8">
-        {hours.map((hour) => (
-          <React.Fragment key={`row-${hour}`}>
-            <div
-              className="border-b border-r p-1 text-[10px] text-muted-foreground sm:p-2 sm:text-xs"
-            >
-              {hour.toString().padStart(2, "0")}:00
-            </div>
-            {weekDays.map((day) => {
-              const dayEvents = getEventsForDayAndHour(day, hour)
-              return (
-                <div
-                  key={`${day.toISOString()}-${hour}`}
-                  className="min-h-12 border-b border-r p-0.5 transition-colors hover:bg-accent/50 last:border-r-0 sm:min-h-16 sm:p-1"
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={() => onDrop(day, hour)}
-                >
-                  <div className="space-y-1">
-                    {dayEvents.map((event) => (
-                      <EventCard
-                        key={event.id}
-                        event={event}
-                        onEventClick={onEventClick}
-                        onDragStart={onDragStart}
-                        onDragEnd={onDragEnd}
-                        getColorClasses={getColorClasses}
-                        variant="default"
-                      />
-                    ))}
-                  </div>
-                </div>
-              )
-            })}
-          </React.Fragment>
-        ))}
-      </div>
-    </Card>
-  )
-}
-
-// Day View Component
-function DayView({
-  currentDate,
-  events,
-  onEventClick,
-  onDragStart,
-  onDragEnd,
-  onDrop,
-  getColorClasses,
-}: {
-  currentDate: Date
-  events: Event[]
-  onEventClick: (event: Event) => void
-  onDragStart: (event: Event) => void
-  onDragEnd: () => void
-  onDrop: (date: Date, hour: number) => void
-  getColorClasses: (color: string) => { bg: string; text: string }
-}) {
-  const hours = Array.from({ length: 24 }, (_, i) => i)
-
-  const getEventsForHour = (hour: number) => {
-    return events.filter((event) => {
-      const eventDate = new Date(event.startTime)
-      const eventHour = eventDate.getHours()
-      return (
-        eventDate.getDate() === currentDate.getDate() &&
-        eventDate.getMonth() === currentDate.getMonth() &&
-        eventDate.getFullYear() === currentDate.getFullYear() &&
-        eventHour === hour
-      )
-    })
-  }
-
-  return (
-    <Card className="overflow-auto bg-white">
-      <div className="space-y-0">
-        {hours.map((hour) => {
-          const hourEvents = getEventsForHour(hour)
-          return (
-            <div
-              key={hour}
-              className="flex border-b last:border-b-0"
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => onDrop(currentDate, hour)}
-            >
-              <div className="w-14 flex-shrink-0 border-r p-2 text-xs text-muted-foreground sm:w-20 sm:p-3 sm:text-sm">
-                {hour.toString().padStart(2, "0")}:00
-              </div>
-              <div className="min-h-16 flex-1 p-1 transition-colors hover:bg-accent/50 sm:min-h-20 sm:p-2">
-                <div className="space-y-2">
-                  {hourEvents.map((event) => (
-                    <EventCard
-                      key={event.id}
-                      event={event}
-                      onEventClick={onEventClick}
-                      onDragStart={onDragStart}
-                      onDragEnd={onDragEnd}
-                      getColorClasses={getColorClasses}
-                      variant="detailed"
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </Card>
-  )
-}
-
-// List View Component
-function ListView({
-  events,
-  onEventClick,
-  getColorClasses,
-}: {
-  events: Event[]
-  onEventClick: (event: Event) => void
-  getColorClasses: (color: string) => { bg: string; text: string }
-}) {
-  const sortedEvents = [...events].sort((a, b) => a.startTime.getTime() - b.startTime.getTime())
-
-  const groupedEvents = sortedEvents.reduce(
-    (acc, event) => {
-      const dateKey = event.startTime.toLocaleDateString("en-US", {
-        weekday: "long",
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-      })
-      if (!acc[dateKey]) {
-        acc[dateKey] = []
-      }
-      acc[dateKey].push(event)
-      return acc
-    },
-    {} as Record<string, Event[]>,
-  )
-
-  return (
-    <Card className="p-3 sm:p-4 bg-white">
-      <div className="space-y-6">
-        {Object.entries(groupedEvents).map(([date, dateEvents]) => (
-          <div key={date} className="space-y-3">
-            <h3 className="text-xs font-semibold text-muted-foreground sm:text-sm">{date}</h3>
-            <div className="space-y-2">
-              {dateEvents.map((event) => {
-                const colorClasses = getColorClasses(event.color)
-                const ruleColor = event.priority ? RULE[event.priority] : undefined
-                return (
-                  <div
-                    key={event.id}
-                    onClick={() => onEventClick(event)}
-                    className="group cursor-pointer rounded-lg border bg-card p-3 transition-all hover:shadow-md hover:scale-[1.01] animate-in fade-in slide-in-from-bottom-2 duration-300 sm:p-4"
-                  >
-                    <div className="flex items-start gap-2 sm:gap-3">
-                      <div
-                        className={cn("mt-1 h-2.5 w-2.5 shrink-0 rounded-full sm:h-3 sm:w-3", !event.priority && colorClasses.bg)}
-                        style={event.priority ? { background: ruleColor } : undefined}
-                      />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                          <div className="min-w-0">
-                            <h4 className="flex items-center gap-1.5 font-semibold text-sm group-hover:text-primary transition-colors sm:text-base">
-                              {event.kind && (
-                                <span className="shrink-0" style={{ color: ruleColor }} aria-hidden>
-                                  <Glyph kind={event.kind} size={13} />
-                                </span>
-                              )}
-                              <span className="truncate">{event.title}</span>
-                            </h4>
-                            {event.description && (
-                              <p className="mt-1 text-xs text-muted-foreground sm:text-sm line-clamp-2">
-                                {event.description}
-                              </p>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {event.category && (
-                              <Badge variant="secondary" className="text-xs">
-                                {event.category}
-                              </Badge>
-                            )}
-                          </div>
-                        </div>
-                        <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground sm:gap-4 sm:text-xs">
-                          <div className="flex items-center gap-1">
-                            <Clock className="h-3 w-3" />
-                            {event.startTime.toLocaleTimeString("en-US", {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}{" "}
-                            -{" "}
-                            {event.endTime.toLocaleTimeString("en-US", {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </div>
-                          {event.tags && event.tags.length > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {event.tags.map((tag) => (
-                                <Badge key={tag} variant="outline" className="text-[10px] h-4 sm:text-xs sm:h-5">
-                                  {tag}
-                                </Badge>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        ))}
-        {sortedEvents.length === 0 && (
-          <div className="py-12 text-center text-sm text-muted-foreground sm:text-base">No events found</div>
-        )}
-      </div>
-    </Card>
   )
 }

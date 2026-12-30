@@ -6,19 +6,19 @@ import { cn } from "@/lib/utils";
 import { X } from "lucide-react";
 
 const textareaVariants = cva(
-  "flex min-h-[60px] w-full rounded-xl border border-border bg-input px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 resize-vertical transition-colors scrollbar-thin scrollbar-track-transparent scrollbar-thumb-border hover:scrollbar-thumb-muted-foreground scrollbar-corner-transparent shadow-sm",
+  "flex min-w-0 w-full rounded-control border bg-surface px-3 py-2 text-body text-fg tabular-nums placeholder:text-fg-muted transition-[box-shadow,border-color] duration-150 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:text-base resize-y",
   {
     variants: {
       variant: {
-        default: "border-border",
+        default: "border-line-strong hover:border-fg-muted/60",
         destructive:
-          "border-destructive focus-visible:ring-destructive",
+          "border-danger focus-visible:border-danger focus-visible:ring-danger/25",
         ghost:
-          "border-transparent bg-accent focus-visible:bg-input focus-visible:border-border",
+          "border-transparent bg-sunk shadow-none focus-visible:bg-surface",
       },
       size: {
         default: "min-h-[80px] px-3 py-2",
-        sm: "min-h-[60px] px-3 py-2 text-xs",
+        sm: "min-h-[60px] px-3 py-2 text-caption",
         lg: "min-h-[100px] px-4 py-2",
         xl: "min-h-[120px] px-6 py-3 text-base",
         fixed: "h-[80px] px-3 py-2 resize-none",
@@ -41,11 +41,11 @@ export interface TextareaProps
 
 const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
   (
-    { className, variant, size, error, clearable, onClear, value, ...props },
+    { className, variant, size, error, clearable, onClear, value, defaultValue, onChange, ...props },
     ref
   ) => {
     const [internalValue, setInternalValue] = React.useState(
-      props.defaultValue || ""
+      defaultValue ?? ""
     );
     const textareaRef = React.useRef<HTMLTextAreaElement>(null);
 
@@ -56,7 +56,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
     const isControlled = value !== undefined;
     const textareaValue = isControlled ? value : internalValue;
     const showClearButton =
-      clearable && textareaValue && String(textareaValue).length > 0;
+      clearable && !props.disabled && !props.readOnly && String(textareaValue ?? "").length > 0;
 
     const handleTextareaChange = (
       e: React.ChangeEvent<HTMLTextAreaElement>
@@ -64,7 +64,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
       if (!isControlled) {
         setInternalValue(e.target.value);
       }
-      props.onChange?.(e);
+      onChange?.(e);
     };
 
     const handleClear = () => {
@@ -95,32 +95,32 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           type: "change",
         } as React.ChangeEvent<HTMLTextAreaElement>;
 
-        props.onChange?.(syntheticEvent);
+        onChange?.(syntheticEvent);
         textarea.focus();
       }
     };
 
     return (
-      <div className="relative w-full">
+      <div className="relative min-w-0 w-full">
         <textarea
           className={cn(
             textareaVariants({ variant: textareaVariant, size, className }),
-            showClearButton && "pr-10"
+            showClearButton && "pr-10 pointer-coarse:pr-12"
           )}
           ref={textareaRef}
           {...(isControlled
             ? { value: textareaValue }
-            : { defaultValue: props.defaultValue })}
+            : { defaultValue })}
           onChange={handleTextareaChange}
-          {...(({ defaultValue, ...rest }) => rest)(props)}
+          {...props}
         />
         {showClearButton && (
-          <div className="absolute right-3 top-3 flex items-center gap-1 z-10">
+          <div className="absolute right-1 top-1 z-10">
             <button
               type="button"
               onClick={handleClear}
-              className="text-muted-foreground hover:text-foreground transition-colors [&_svg]:size-4 [&_svg]:shrink-0"
-              tabIndex={-1}
+              className="grid size-7 place-items-center rounded-md text-fg-muted transition-colors hover:bg-sunk hover:text-fg pointer-coarse:size-11 [&_svg]:size-4"
+              aria-label="Clear field"
             >
               <X />
             </button>

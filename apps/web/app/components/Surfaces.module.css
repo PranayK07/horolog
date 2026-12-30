@@ -1,0 +1,33 @@
+@media (prefers-reduced-motion: no-preference) {
+  .selection {
+    animation: activate 220ms cubic-bezier(.2,.95,.34,1.18);
+    transform-origin: left center;
+  }
+
+  .shade[data-state="open"] { animation: fade 120ms ease-out; }
+  .dialog[data-state="open"] { animation: enter 170ms cubic-bezier(.15,1,.35,1); }
+  .menu[data-state="open"] {
+    animation: expand 140ms cubic-bezier(.15,1,.35,1);
+    transform-origin: var(--radix-dropdown-menu-content-transform-origin, center top);
+  }
+
+  .shade[data-state="closed"], .dialog[data-state="closed"] {
+    animation: fade 95ms ease-in reverse;
+  }
+}
+
+@keyframes activate {
+  from { transform: scaleX(.93); opacity: .65; }
+}
+
+@keyframes fade {
+  from { opacity: 0; }
+}
+
+@keyframes enter {
+  from { opacity: 0; transform: scale(.98) translateY(6px); }
+}
+
+@keyframes expand {
+  from { opacity: 0; transform: scale(.965); }
+}

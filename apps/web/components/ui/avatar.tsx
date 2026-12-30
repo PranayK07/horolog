@@ -125,15 +125,15 @@ const AvatarGroup = React.forwardRef<HTMLDivElement, AvatarGroupProps>(
         {...props}
       >
         {avatarsToShow.map((child, index) => {
-          if (React.isValidElement(child)) {
+          if (React.isValidElement<AvatarProps>(child)) {
             return React.cloneElement(child, {
               key: index,
               size,
               className: cn(
                 "border-2 border-background",
-                (child.props as any)?.className,
+                child.props.className,
               ),
-            } as any);
+            });
           }
           return child;
         })}

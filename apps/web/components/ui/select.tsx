@@ -5,21 +5,21 @@ import * as SelectPrimitive from "@radix-ui/react-select";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 import { type LucideIcon, ChevronDown, Check } from "lucide-react";
-import { motion } from "framer-motion";
+import styles from "@/app/components/Surfaces.module.css";
 
 const selectTriggerVariants = cva(
-  "flex h-9 w-full items-center justify-between gap-3 rounded-xl border border-border bg-background px-3 py-2 text-sm transition-all placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1 border border-border bg-input cursor-pointer",
+  "flex min-w-0 w-full items-center justify-between gap-3 rounded-control border border-line-strong bg-surface px-3 py-2 text-body text-fg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 focus-visible:border-accent pointer-coarse:min-h-11 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
   {
     variants: {
       variant: {
         default:
-          "hover:bg-accent hover:text-accent-foreground shadow-sm",
-        outline: "border-2 hover:border-ring shadow-sm",
+          "hover:border-fg-muted/60 shadow-xs",
+        outline: "border-2 hover:border-accent shadow-xs",
         ghost:
-          "border-transparent hover:bg-accent hover:text-accent-foreground",
+          "border-transparent bg-transparent hover:bg-sunk",
       },
       size: {
-        sm: "h-8 p-2 text-xs gap-2",
+        sm: "h-8 p-2 text-caption gap-related",
         default: "h-9 p-3 gap-3",
         lg: "h-10 p-4 text-base gap-4",
       },
@@ -32,7 +32,7 @@ const selectTriggerVariants = cva(
 );
 
 const selectContentVariants = cva(
-  "relative z-50 max-h-[300px] min-w-[8rem] overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-lg data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
+  "relative z-50 min-w-32 max-w-[calc(100vw-1rem)] overflow-hidden rounded-control border border-line bg-surface text-fg shadow-lg",
   {
     variants: {
       position: {
@@ -59,7 +59,7 @@ const SelectValue = React.forwardRef<
 >(({ className, placeholder, ...props }, ref) => (
   <SelectPrimitive.Value
     ref={ref}
-    className={cn("text-sm select-none", className)}
+    className={cn("text-body select-none", className)}
     placeholder={
       placeholder && (
         <span className="text-muted-foreground select-none">
@@ -96,14 +96,14 @@ const SelectTrigger = React.forwardRef<
       )}
       {...props}
     >
-      <div className="flex items-center gap-2 flex-1 min-w-0">
+      <div className="flex items-center gap-related flex-1 min-w-0">
         {Icon && (
           <Icon
             size={16}
             className="shrink-0 text-muted-foreground"
           />
         )}
-        <span className="truncate">{children}</span>
+        <span className="truncate">{children ?? placeholder}</span>
       </div>{" "}
       <SelectPrimitive.Icon asChild>
         <ChevronDown
@@ -128,26 +128,19 @@ const SelectContent = React.forwardRef<
   <SelectPrimitive.Portal>
     <SelectPrimitive.Content
       ref={ref}
-      className={cn(selectContentVariants({ position }), className)}
+      className={cn(styles.menu, selectContentVariants({ position }), className)}
       position={position}
       {...props}
     >
-      <motion.div
-        initial={{ opacity: 0, scale: 0.95 }}
-        animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.95 }}
-        transition={{ duration: 0.15 }}
+      <SelectPrimitive.Viewport
+        className={cn(
+          "max-h-[min(280px,var(--radix-select-content-available-height,280px))] overflow-y-auto overscroll-contain p-control",
+          position === "popper" &&
+            "h-fit w-full min-w-[var(--radix-select-trigger-width)]"
+        )}
       >
-        <SelectPrimitive.Viewport
-          className={cn(
-            "p-2 max-h-[280px] overflow-y-auto scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent",
-            position === "popper" &&
-              "h-fit w-full min-w-[var(--radix-select-trigger-width)]"
-          )}
-        >
-          {children}
-        </SelectPrimitive.Viewport>
-      </motion.div>
+        {children}
+      </SelectPrimitive.Viewport>
     </SelectPrimitive.Content>
   </SelectPrimitive.Portal>
 ));
@@ -160,7 +153,7 @@ const SelectLabel = React.forwardRef<
   <SelectPrimitive.Label
     ref={ref}
     className={cn(
-      "px-3 py-2 text-xs font-semibold text-muted-foreground",
+      "px-3 py-2 text-caption font-semibold text-muted-foreground",
       className
     )}
     {...props}
@@ -180,30 +173,16 @@ const SelectItem = React.forwardRef<
   <SelectPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex w-full cursor-default select-none items-center rounded-lg py-2 pl-3 pr-8 text-sm outline-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[disabled]:text-muted-foreground",
+      "relative flex w-full cursor-pointer select-none items-center rounded-control-inner py-2 pl-3 pr-8 text-body outline-none focus:bg-ai-soft focus:text-ai-ink pointer-coarse:min-h-11 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[disabled]:text-muted-foreground",
       className
     )}
     {...props}
   >
-    <motion.div
-      className="flex w-full items-center gap-2"
-      whileHover={{ x: 2 }}
-      transition={{ duration: 0.1 }}
-    >
-      {Icon && <Icon size={16} className="shrink-0" />}
-      <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
-    </motion.div>
-    <span className="absolute right-3 flex h-3.5 w-3.5 items-center justify-center">
-      <SelectPrimitive.ItemIndicator>
-        <motion.div
-          initial={{ scale: 0 }}
-          animate={{ scale: 1 }}
-          transition={{ duration: 0.1 }}
-        >
-          <Check size={16} />
-        </motion.div>
-      </SelectPrimitive.ItemIndicator>
-    </span>
+    {Icon && <Icon size={16} className="mr-2 shrink-0" />}
+    <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+    <SelectPrimitive.ItemIndicator className="absolute right-3">
+      <Check size={16} aria-hidden />
+    </SelectPrimitive.ItemIndicator>
   </SelectPrimitive.Item>
 ));
 SelectItem.displayName = SelectPrimitive.Item.displayName;
@@ -214,7 +193,7 @@ const SelectSeparator = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Separator
     ref={ref}
-    className={cn("-mx-1 my-1 h-px bg-muted", className)}
+    className={cn("-mx-1 my-1 h-px bg-line", className)}
     {...props}
   />
 ));

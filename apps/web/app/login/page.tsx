@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { ArrowRight } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Hexagon } from "lucide-react";
-import { Wave } from "@/app/components/Wave";
+import { BrandMark } from "@/app/components/BrandMark";
+import { ThemeSwitch } from "@/app/components/ThemeSwitch";
 import { Button } from "@/components/ui/button";
 
 export default function Login() {
@@ -17,24 +18,21 @@ export default function Login() {
   }
 
   return (
-    <main id="main" className="relative isolate flex min-h-screen items-center justify-center px-6 py-16 bg-background">
-      <div className="pointer-events-none absolute inset-x-0 -top-24 -z-10 h-[560px] opacity-45">
-        <Wave />
-      </div>
-      <div className="pointer-events-none absolute inset-x-0 top-[340px] -z-10 h-64 bg-gradient-to-b from-transparent to-background" />
-
+    <main id="main" className="relative isolate flex min-h-screen items-center justify-center px-4 py-20 painting">
+      <div className="pointer-events-none absolute inset-0 -z-10 bg-gradient-to-b from-[#151632]/70 via-[#151632]/20 to-[#151632]/70" />
+      <div className="absolute right-5 top-5"><ThemeSwitch compact className="bg-surface" /></div>
       <div className="w-full max-w-[400px]">
-        <Link href="/" className="mb-8 flex items-center justify-center gap-2.5 hover:opacity-80 transition-opacity text-primary">
-          <Hexagon className="h-6 w-6" aria-hidden />
-          <span className="text-[17px] font-semibold tracking-tight">Horolog</span>
+        <Link href="/" className="mb-8 flex items-center justify-center gap-2.5 hover:opacity-80 transition-opacity text-white">
+          <BrandMark />
+          <span className="text-2xl font-bold tracking-[-0.045em]">Horolog</span>
         </Link>
 
-        <div className="overflow-hidden rounded-2xl border border-border bg-background shadow-lg transition-all duration-300">
+        <div className="overflow-hidden rounded-panel border border-border bg-surface shadow-pop">
           <div className="px-7 pb-6 pt-7 text-center">
-            <h1 className="text-[21px] font-semibold tracking-tight text-foreground">
+            <h1 className="text-[32px] font-semibold tracking-tight text-foreground">
               Welcome back
             </h1>
-            <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">
+            <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
               You signed in through your browser. This calendar is for one person.
             </p>
           </div>
@@ -43,41 +41,20 @@ export default function Login() {
             <Button
               type="button"
               onClick={enter}
-              disabled={pending}
-              className="w-full h-11 text-[14px] group"
+              loading={pending}
+              className="group h-12 w-full text-base"
             >
               {pending ? "Opening…" : "Continue to planner"}
-              {!pending && (
-                <span className="transition-transform duration-200 group-hover:translate-x-0.5 ml-2">
-                  →
-                </span>
-              )}
+              {!pending && <ArrowRight aria-hidden className="transition-transform group-hover:translate-x-0.5" />}
             </Button>
-
-            <div className="my-5 flex items-center gap-3">
-              <span className="h-px flex-1 bg-border" />
-              <span className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                Using another device?
-              </span>
-              <span className="h-px flex-1 bg-border" />
-            </div>
-
-            <div className="rounded-lg border border-border bg-secondary px-4 py-3">
-              <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-                Use a private connection to your home server. Keep your owner password private.
-              </p>
-            </div>
-          </div>
-
-          <div className="border-t border-border bg-secondary/70 px-7 py-3.5 text-center">
-            <span className="tabular text-[11px] text-muted-foreground">
-              Private calendar · AGPL-3.0
-            </span>
+            <p className="mt-6 text-center text-sm leading-relaxed text-fg-muted">
+              On another device, use a private connection to your home server. Keep your owner password private.
+            </p>
           </div>
         </div>
 
-        <p className="mt-6 text-center text-[12.5px] text-muted-foreground">
-          <Link href="/" className="underline underline-offset-4 hover:text-foreground">
+        <p className="mt-6 text-center text-sm font-medium text-white">
+          <Link href="/" className="underline underline-offset-4 hover:text-white/90">
             Back to overview
           </Link>
         </p>

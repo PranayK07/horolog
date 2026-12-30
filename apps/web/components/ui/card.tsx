@@ -5,14 +5,14 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const cardVariants = cva(
-  "relative rounded-card bg-card text-card-foreground transition-all duration-300 ease-out overflow-hidden",
+  "relative overflow-hidden rounded-card bg-surface text-fg",
   {
     variants: {
       variant: {
-        default: "border border-border",
+        default: "border border-line shadow-sm",
         outline:
-          "border-2 border-border  hover:border-primary/30",
-        ghost: "border-transparent hover:bg-accent ",
+          "border border-line-strong",
+        ghost: "border-transparent bg-transparent",
       },
       size: {
         sm: "p-4",

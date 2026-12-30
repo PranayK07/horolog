@@ -6,19 +6,19 @@ import { cn } from "@/lib/utils";
 import { Eye, EyeOff, X } from "lucide-react";
 
 const inputVariants = cva(
-  "flex w-full rounded-xl border border-border bg-input px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 transition-all shadow-sm",
+  "flex min-w-0 w-full rounded-control border bg-surface px-3 py-2 text-body text-fg tabular-nums placeholder:text-fg-muted transition-[box-shadow,border-color] duration-150 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:text-base pointer-coarse:min-h-11 file:border-0 file:bg-transparent file:text-body file:font-medium",
   {
     variants: {
       variant: {
-        default: "border-border",
+        default: "border-line-strong hover:border-fg-muted/60",
         destructive:
-          "border-destructive focus-visible:ring-destructive",
+          "border-danger focus-visible:border-danger focus-visible:ring-danger/25",
         ghost:
-          "border-transparent bg-accent focus-visible:bg-input focus-visible:border-border",
+          "border-transparent bg-sunk shadow-none focus-visible:bg-surface",
       },
       size: {
         default: "h-9 px-3 py-2",
-        sm: "h-8 px-2 py-1 text-xs",
+        sm: "h-8 px-2 py-1 text-caption",
         lg: "h-10 px-4 py-2",
         xl: "h-12 px-6 py-3 text-base",
       },
@@ -53,17 +53,19 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
       clearable,
       onClear,
       value,
+      defaultValue,
+      onChange,
       ...props
     },
     ref,
   ) => {
     const [showPassword, setShowPassword] = React.useState(false);
     const [internalValue, setInternalValue] = React.useState(
-      props.defaultValue || "",
+      defaultValue ?? "",
     );
-    
-    const internalRef = React.useRef<HTMLInputElement>(null);
-    const inputRef = ref || internalRef;
+
+    const inputRef = React.useRef<HTMLInputElement>(null);
+    React.useImperativeHandle(ref, () => inputRef.current!);
 
     const inputVariant = error ? "destructive" : variant;
     const isPassword = type === "password";
@@ -72,18 +74,20 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
     const isControlled = value !== undefined;
     const inputValue = isControlled ? value : internalValue;
     const showClearButton =
-      clearable && inputValue && String(inputValue).length > 0;
+      clearable && !props.disabled && !props.readOnly && String(inputValue ?? "").length > 0;
+
+    const controls = Number(!!rightIcon) + Number(isPassword) + Number(!!showClearButton);
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
       if (!isControlled) {
         setInternalValue(e.target.value);
       }
-      props.onChange?.(e);
+      onChange?.(e);
     };
 
     const handleClear = () => {
-      const inputElement = typeof inputRef === 'function' ? null : inputRef?.current;
-      
+      const inputElement = inputRef.current;
+
       if (inputElement) {
         inputElement.value = "";
         const event = new Event('input', { bubbles: true });
@@ -92,22 +96,23 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
           value: inputElement
         });
         inputElement.dispatchEvent(event);
+        inputElement.focus();
       }
 
       if (!isControlled) {
         setInternalValue("");
       }
-      
+
       onClear?.();
-      
-      if (props.onChange) {
+
+      if (onChange) {
         const syntheticEvent = {
           target: { value: "" },
           currentTarget: { value: "" },
           preventDefault: () => {},
           stopPropagation: () => {},
         } as React.ChangeEvent<HTMLInputElement>;
-        props.onChange(syntheticEvent);
+        onChange(syntheticEvent);
       }
     };
 
@@ -116,9 +121,9 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
     };
 
     return (
-      <div className="relative w-full">
+      <div className="relative min-w-0 w-full">
         {leftIcon && (
-          <div className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground [&_svg]:size-4 [&_svg]:shrink-0 z-10">
+          <div className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground [&_svg]:size-4 [&_svg]:shrink-0 z-10">
             {leftIcon}
           </div>
         )}
@@ -128,20 +133,22 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
           className={cn(
             inputVariants({ variant: inputVariant, size, className }),
             leftIcon && "pl-10",
-            (rightIcon || isPassword || showClearButton) && "pr-10"
+            controls === 1 && "pr-10 pointer-coarse:pr-12",
+            controls === 2 && "pr-16 pointer-coarse:pr-24",
+            controls === 3 && "pr-24 pointer-coarse:pr-36"
           )}
           ref={inputRef}
           {...(isControlled
             ? { value: inputValue }
-            : { defaultValue: props.defaultValue })}
+            : { defaultValue })}
           onChange={handleInputChange}
-          {...(({ defaultValue, ...rest }) => rest)(props)}
+          {...props}
         />
 
         {(rightIcon || isPassword || showClearButton) && (
-          <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 z-10">
+          <div className="absolute right-1 top-1/2 z-10 flex -translate-y-1/2 items-center">
             {rightIcon && (
-              <div className="text-muted-foreground [&_svg]:size-4 [&_svg]:shrink-0">
+              <div className="grid size-7 place-items-center text-fg-muted [&_svg]:size-4">
                 {rightIcon}
               </div>
             )}
@@ -150,8 +157,8 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
               <button
                 type="button"
                 onClick={handleClear}
-                className="text-muted-foreground hover:text-foreground transition-colors [&_svg]:size-4 [&_svg]:shrink-0"
-                tabIndex={-1}
+                className="grid size-7 place-items-center rounded-md text-fg-muted transition-colors hover:bg-sunk hover:text-fg pointer-coarse:size-11 [&_svg]:size-4"
+                aria-label="Clear field"
               >
                 <X />
               </button>
@@ -161,8 +168,9 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
               <button
                 type="button"
                 onClick={togglePasswordVisibility}
-                className="text-muted-foreground hover:text-foreground transition-colors [&_svg]:size-4 [&_svg]:shrink-0"
-                tabIndex={-1}
+                className="grid size-7 place-items-center rounded-md text-fg-muted transition-colors hover:bg-sunk hover:text-fg pointer-coarse:size-11 [&_svg]:size-4"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                disabled={props.disabled}
               >
                 {showPassword ? <EyeOff /> : <Eye />}
               </button>

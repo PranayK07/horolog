@@ -1,0 +1,15 @@
+/* Reserve the final geometry on mount. Cached responses never flash a loader. */
+.placeholder {
+  animation: reveal 140ms ease-out 1s backwards;
+}
+
+@keyframes reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .placeholder {
+    animation-duration: 0s;
+  }
+}

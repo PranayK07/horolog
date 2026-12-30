@@ -1,21 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { pageTitle } from "@/app/components/IntentControls";
 import { Shell } from "@/app/components/Shell";
 import { Skeleton } from "@/app/components/Skeleton";
-import { analytics, formatDuration, type Analytics } from "@/app/lib/api";
-import { Clock } from "lucide-react";
+import { analytics, formatDuration, PRIORITY_NAME, type Analytics, type Priority } from "@/app/lib/api";
+import { motion, useReducedMotion } from "framer-motion";
+import {
+  CalendarCheck, ChevronLeft, ChevronRight, Clock, Focus, Timer, Users, type LucideIcon,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
 
-const SERIES = {
-  scheduled: "#6366F1",
-  meetings: "#F97316",
-} as const;
+const spring = { type: "spring", stiffness: 310, damping: 29 } as const;
+const panel = "rounded-2xl border border-line bg-surface p-4 shadow-sm sm:p-6";
+const fills: Record<string, string> = {
+  task: "bg-task", focus: "bg-focus", habit: "bg-habit", meeting: "bg-meeting", buffer: "bg-buffer",
+  P1: "bg-critical", P2: "bg-high", P3: "bg-normal", P4: "bg-low",
+};
 
-const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/** Ultra-Luxury Productivity Analytics Page.
- *  Uses CVD-validated colors, stat tiles, stacked load charts, and kind/priority breakdowns.
- */
 export default function AnalyticsPage() {
   const [data, setData] = useState<Analytics | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -35,16 +37,18 @@ export default function AnalyticsPage() {
 
   return (
     <Shell onPlanChange={load}>
-      <main className="mx-auto max-w-[1020px] px-6 py-8">
-        <header className="mb-8">
-          <h1 className="text-[28px] font-bold text-fg">Productivity Analytics</h1>
-          <p className="mt-1 text-[13.5px] text-fg-muted">
-            {data ? `Measured across your ${data.horizon_days}-day horizon` : "Reading the plan..."}
-          </p>
+      <main className="mx-auto max-w-[1260px] px-4 py-5 text-fg sm:px-7 sm:py-7">
+        <header className="mb-6">
+          <h1 className={pageTitle}>Analytics</h1>
+          {data ? (
+            <p className="mt-1 text-[15px] text-fg-muted tabular-nums">
+              Next {data.horizon_days} days · {formatDuration(data.window_minutes_per_day)} workday
+            </p>
+          ) : !error && <Skeleton className="mt-1 h-6 w-56" />}
         </header>
 
         {error && (
-          <div className="mb-6 rounded-card border border-red-200 bg-red-50/70 p-4 text-[13.5px] text-danger shadow-xs">
+          <div role="alert" className="mb-5 rounded-2xl bg-danger-soft p-4 text-sm text-danger">
             {error}
           </div>
         )}
@@ -52,20 +56,23 @@ export default function AnalyticsPage() {
         {!data && !error && <AnalyticsSkeleton />}
 
         {data && (
-          <>
-            {/* Stat Cards */}
-            <section className="mb-7 grid gap-px overflow-hidden rounded-card border border-black/[0.08] bg-line sm:grid-cols-2 lg:grid-cols-4 shadow-sm">
+          <div className="space-y-5">
+            <section className="grid grid-cols-2 overflow-hidden rounded-2xl border border-line bg-surface shadow-sm md:grid-cols-4">
               <Stat
                 value={data.focus_minutes}
                 format={(n) => formatDuration(Math.round(n))}
-                label="Deep-work time"
-                note="blocks ≥ 1 hour"
+                label="Deep work"
+                icon={Focus}
+                tone="text-focus-ink"
+                note="Blocks of 1h or more"
               />
               <Stat
                 value={data.meeting_load * 100}
                 format={(n) => `${Math.round(n)}%`}
                 label="Meeting load"
-                note={`${formatDuration(data.meeting_minutes)} of open hours`}
+                icon={Users}
+                tone="text-meeting-ink"
+                note={`${formatDuration(data.meeting_minutes)} in meetings`}
                 warn={data.meeting_load > 0.4}
                 sparkline={data.days.slice(0, 14).map((d) => d.meeting_minutes)}
               />
@@ -73,64 +80,48 @@ export default function AnalyticsPage() {
                 value={data.fragmentation}
                 format={(n) => formatDuration(Math.round(n))}
                 label="Average block"
-                note="longer is better for focus"
+                icon={Timer}
+                tone="text-task-ink"
+                note={`${formatDuration(data.scheduled_minutes)} in total`}
                 warn={data.fragmentation > 0 && data.fragmentation < 45}
               />
               <Stat
                 value={data.unmet_minutes}
                 format={(n) => (n > 0 ? formatDuration(Math.round(n)) : "0m")}
-                label="Unmet demand"
-                note={data.unmet_minutes ? "schedule oversubscribed" : "100% placed"}
+                label="Unscheduled"
+                icon={CalendarCheck}
+                tone="text-ok"
+                note={data.unmet_minutes ? "Needs more time" : data.scheduled_minutes ? "Everything fits" : "No requests yet"}
                 warn={data.unmet_minutes > 0}
               />
             </section>
 
-            {/* Main Day Load Chart */}
-            <section className="mb-7 rounded-card border border-black/[0.08] bg-surface p-6 shadow-sm">
-              <div className="mb-2 flex flex-wrap items-baseline justify-between gap-3">
-                <div>
-                  <h2 className="text-[17px] font-bold text-fg">Where the Days Go</h2>
-                  <p className="mt-0.5 text-[13px] text-fg-muted">
-                    Committed hours per day and unbroken focus gaps.
-                  </p>
-                </div>
-                <div className="flex items-center gap-4">
-                  <LegendKey color={SERIES.scheduled} label="Scheduled Work" />
-                  <LegendKey color={SERIES.meetings} label="Meetings" />
-                </div>
-              </div>
-              <div className="mt-6">
-                <DayChart data={data} />
-              </div>
-            </section>
+            <DayChart data={data} />
 
-            {/* Breakdown Grids */}
-            <div className="grid gap-6 lg:grid-cols-2">
-              <section className="rounded-card border border-black/[0.08] bg-surface p-6 shadow-sm">
-                <h2 className="text-[16px] font-bold text-fg">Time by Kind</h2>
-                <p className="mb-5 mt-1 text-[13px] text-fg-muted">Distribution across task types.</p>
+            <div className="grid gap-5 md:grid-cols-2">
+              <section className={panel}>
+                <h2 className="mb-5 text-xl font-semibold tracking-tight">Time by activity</h2>
                 <Breakdown rows={data.by_kind} />
               </section>
 
-              <section className="rounded-card border border-black/[0.08] bg-surface p-6 shadow-sm">
-                <h2 className="text-[16px] font-bold text-fg">Time by Priority</h2>
-                <p className="mb-5 mt-1 text-[13px] text-fg-muted">Priority tier balance across the week.</p>
+              <section className={panel}>
+                <h2 className="mb-5 text-xl font-semibold tracking-tight">Time by priority</h2>
                 <Breakdown rows={data.by_priority} />
               </section>
             </div>
 
             {data.after_hours_minutes > 0 && (
-              <section className="mt-6 rounded-card border border-black/[0.08] bg-surface p-5 shadow-sm">
-                <div className="flex items-center gap-2 text-[15px] font-bold text-fg">
-                  <Clock size={16} className="text-amber-500" />
-                  <span>After-Hours Meetings</span>
+              <section className="flex gap-3 rounded-2xl bg-meeting-soft p-5 text-meeting-ink">
+                <Clock size={20} className="mt-0.5 shrink-0" aria-hidden />
+                <div>
+                  <h2 className="font-semibold">After-hours meetings</h2>
+                  <p className="mt-1 text-sm leading-relaxed text-fg">
+                    <span className="font-semibold tabular-nums">{formatDuration(data.after_hours_minutes)}</span> of meetings fall outside your configured workday window.
+                  </p>
                 </div>
-                <p className="mt-1.5 text-[13.5px] leading-relaxed text-fg-muted">
-                  <span className="tabular font-semibold text-fg">{formatDuration(data.after_hours_minutes)}</span> of meetings fall outside your configured workday window.
-                </p>
               </section>
             )}
-          </>
+          </div>
         )}
       </main>
     </Shell>
@@ -169,7 +160,6 @@ function useCountUp(target: number, durationMs = 400): number {
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, durationMs]);
 
   return display;
@@ -182,6 +172,8 @@ function Stat({
   note,
   warn = false,
   sparkline,
+  icon: Icon,
+  tone,
 }: {
   value: number;
   format: (n: number) => string;
@@ -189,16 +181,26 @@ function Stat({
   note: string;
   warn?: boolean;
   sparkline?: number[];
+  icon: LucideIcon;
+  tone: string;
 }) {
   const animated = useCountUp(value);
   return (
-    <div className="bg-surface p-5">
-      <div className={`tabular text-[28px] font-bold leading-none ${warn ? "text-danger" : "text-fg"}`}>
-        {format(animated)}
+    <div className={cn(
+      "min-w-0 border-line p-3.5 even:border-l nth-[n+3]:border-t sm:p-5 md:not-first:border-l md:nth-[n+3]:border-t-0",
+      warn && "bg-danger-soft text-danger",
+    )}>
+      <div className="flex items-center gap-2 text-sm font-semibold leading-tight sm:text-[15px]">
+        <Icon size={18} className={cn("shrink-0", !warn && tone)} aria-hidden />
+        {label}
       </div>
-      <div className="mt-2.5 text-[13.5px] font-semibold text-fg">{label}</div>
-      <div className="mt-0.5 text-[11.5px] font-medium text-fg-muted">{note}</div>
-      {sparkline && sparkline.length > 1 && <Sparkline values={sparkline} />}
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className={cn("text-[26px] font-semibold leading-tight tracking-tight tabular-nums sm:text-[34px]", !warn && "text-fg")}>
+          {format(animated)}
+        </span>
+        {sparkline && sparkline.length > 1 && sparkline.some((value) => value > 0) && <Sparkline values={sparkline} />}
+      </div>
+      <div className={cn("mt-1 text-[13px] leading-5 tabular-nums sm:text-sm", !warn && "text-fg-muted")}>{note}</div>
     </div>
   );
 }
@@ -216,140 +218,196 @@ function Sparkline({ values }: { values: number[] }) {
     <svg
       viewBox={`0 0 ${w} ${h}`}
       preserveAspectRatio="none"
-      className="mt-2.5 h-[22px] w-full text-accent/50"
+      className="h-5 w-1/3 max-w-24 overflow-visible sm:h-6"
       aria-hidden
     >
-      <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <polygon points={`0,${h} ${points} ${w},${h}`} fill="currentColor" opacity="0.12" />
+      <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }
 
-/** Matches the real layout's shape (4 stat cells, the chart, two breakdown
- *  panels) so the page doesn't go blank between mount and first data —
- *  `animate-pulse` is already neutralised under prefers-reduced-motion by
- *  the global rule in globals.css. */
 function AnalyticsSkeleton() {
   return (
-    <div aria-hidden>
-      <section className="mb-7 grid gap-px overflow-hidden rounded-card border border-black/[0.08] bg-line sm:grid-cols-2 lg:grid-cols-4 shadow-sm">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="space-y-2.5 bg-surface p-5">
-            <Skeleton className="h-7 w-16" />
-            <Skeleton className="h-4 w-24" />
-            <Skeleton className="h-3 w-28" />
-          </div>
-        ))}
-      </section>
-      <section className="mb-7 h-[268px] rounded-card border border-black/[0.08] bg-surface shadow-sm">
-        <Skeleton className="h-full w-full rounded-card" />
-      </section>
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Skeleton className="h-[220px] rounded-card border border-black/[0.08] shadow-sm" />
-        <Skeleton className="h-[220px] rounded-card border border-black/[0.08] shadow-sm" />
+    <div className="space-y-5" role="status">
+      <span className="sr-only">Loading analytics…</span>
+      <div className="grid grid-cols-2 overflow-hidden rounded-2xl border border-line bg-surface shadow-sm md:grid-cols-4">
+        {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-32 rounded-none" />)}
+      </div>
+      <Skeleton className="h-[420px] rounded-2xl" />
+      <div className="grid gap-5 md:grid-cols-2">
+        <Skeleton className="h-56 rounded-2xl" />
+        <Skeleton className="h-56 rounded-2xl" />
       </div>
     </div>
   );
 }
 
-function LegendKey({ color, label }: { color: string; label: string }) {
+const work = "bg-accent";
+// Stripes keep the two stacked series distinguishable without relying on hue.
+const meetings = "bg-meeting bg-[repeating-linear-gradient(135deg,transparent_0_4px,var(--stripe)_4px_5px)] [--stripe:color-mix(in_srgb,var(--color-surface)_40%,transparent)]";
+const free = "rounded-full border-[3px] border-ok bg-surface ring-2 ring-surface";
+
+function LegendKey({ mark, children }: { mark: string; children: React.ReactNode }) {
   return (
-    <span className="flex items-center gap-2 text-[12px] font-semibold text-fg-muted">
-      <span className="h-3 w-3 rounded-md" style={{ background: color }} aria-hidden />
-      {label}
+    <span className="inline-flex items-center gap-1.5">
+      <span className={cn("size-2.5 shrink-0 rounded-sm", mark)} aria-hidden />
+      {children}
     </span>
   );
 }
 
+function dayDate(offset: number) {
+  const date = new Date();
+  date.setDate(date.getDate() + offset);
+  return date;
+}
+
+function shortDate(date: Date) {
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 function DayChart({ data }: { data: Analytics }) {
-  const days = data.days.slice(0, 14);
-  const ceiling = Math.max(
-    data.window_minutes_per_day,
-    ...days.map((d) => d.scheduled_minutes + d.meeting_minutes),
-  );
-  const origin = new Date();
+  const reduced = useReducedMotion();
+  const group = useId();
+  const [pageSize, setPageSize] = useState(14);
+  const [selected, setSelected] = useState(0);
+  const [hovered, setHovered] = useState<number | null>(null);
+  useEffect(() => {
+    const narrow = window.matchMedia("(max-width: 767px)");
+    const resize = () => setPageSize(narrow.matches ? 7 : 14);
+    resize();
+    narrow.addEventListener("change", resize);
+    return () => narrow.removeEventListener("change", resize);
+  }, []);
+
+  const current = Math.min(selected, data.days.length - 1);
+  const start = Math.floor(current / pageSize) * pageSize;
+  const days = data.days.slice(start, start + pageSize);
+  const first = days.at(0);
+  const last = days.at(-1);
+  const detail = days[hovered ?? -1] ?? data.days[current];
+  if (!first || !last || !detail) return null;
+
+  // Keep the vertical scale constant when paging through the horizon.
+  const peak = Math.max(data.window_minutes_per_day, ...data.days.map((day) => day.scheduled_minutes + day.meeting_minutes));
+  const step = Math.max(1, Math.ceil(peak / (4 * 60)));
+  const ceiling = step * 4 * 60;
+  const arrow = "grid size-9 place-items-center rounded-lg text-fg hover:bg-sunk disabled:text-fg-muted/40 disabled:hover:bg-transparent pointer-coarse:size-11";
+  const range = `${shortDate(dayDate(first.day))} – ${shortDate(dayDate(last.day))}`;
 
   return (
-    <div>
-      <div className="flex items-end gap-2.5" style={{ height: 180 }}>
-        {days.map((day) => {
-          const date = new Date(origin);
-          date.setDate(origin.getDate() + day.day);
-          const total = day.scheduled_minutes + day.meeting_minutes;
-          const scheduledH = (day.scheduled_minutes / ceiling) * 156;
-          const meetingsH = (day.meeting_minutes / ceiling) * 156;
+    <section className={panel}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl font-semibold tracking-tight">Daily schedule</h2>
+        <div className="flex items-center gap-2 rounded-xl border border-line p-1">
+          <button type="button" className={arrow} aria-label="Previous days" disabled={start === 0}
+            onClick={() => setSelected(start - pageSize)}>
+            <ChevronLeft size={18} aria-hidden />
+          </button>
+          <span aria-live="polite" className="text-sm font-semibold tabular-nums">{range}</span>
+          <button type="button" className={arrow} aria-label="Next days" disabled={start + pageSize >= data.days.length}
+            onClick={() => setSelected(start + pageSize)}>
+            <ChevronRight size={18} aria-hidden />
+          </button>
+        </div>
+      </div>
 
-          return (
-            <div key={day.day} className="group relative flex flex-1 flex-col items-center gap-2">
-              <div className="relative flex w-full max-w-[36px] flex-col justify-end" style={{ height: 156 }}>
-                {/* Tooltip */}
-                <div className="pointer-events-none absolute -top-2 left-1/2 z-30 hidden -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-xl border border-black/10 bg-slate-900/90 px-3 py-2 text-left shadow-pop backdrop-blur-md group-hover:block">
-                  <div className="text-[12px] font-bold text-white">
-                    {DAY_NAMES[date.getDay()]} {date.getDate()}
-                  </div>
-                  <div className="tabular mt-1 text-[11px] text-slate-300">
-                    {formatDuration(day.scheduled_minutes)} work · {formatDuration(day.meeting_minutes)} meetings
-                  </div>
-                  <div className="tabular text-[11px] text-slate-400">
-                    free run: {formatDuration(day.longest_free_run_minutes)}
-                  </div>
-                </div>
+      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] font-medium text-fg-muted sm:text-sm">
+        <LegendKey mark={work}>Scheduled work</LegendKey>
+        <LegendKey mark={meetings}>Meetings</LegendKey>
+        <LegendKey mark={free}>Longest free block</LegendKey>
+      </div>
 
-                {meetingsH > 0 && (
-                  <div
-                    className="w-full rounded-t-md transition-[height] duration-300"
-                    style={{
-                      height: Math.max(3, meetingsH),
-                      background: SERIES.meetings,
-                      marginBottom: scheduledH > 0 ? 2 : 0,
-                    }}
-                  />
-                )}
-                {scheduledH > 0 && (
-                  <div
-                    className={meetingsH > 0 ? "w-full transition-[height] duration-300" : "w-full rounded-t-md transition-[height] duration-300"}
-                    style={{ height: Math.max(3, scheduledH), background: SERIES.scheduled }}
-                  />
-                )}
-                {total === 0 && <div className="w-full rounded-md bg-sunk" style={{ height: 4 }} />}
-              </div>
-
-              <span className="tabular text-[11px] font-semibold text-fg-muted">
-                {DAY_NAMES[date.getDay()]}
-              </span>
+      <div className="relative mt-7 pl-8">
+        <div className="absolute inset-x-0 top-0 h-44 sm:h-56" aria-hidden>
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="absolute inset-x-0 flex translate-y-1/2 items-center" style={{ bottom: `${i * 25}%` }}>
+              <span className="w-8 text-xs text-fg-muted tabular-nums">{i * step}h</span>
+              <span className={cn("grow border-t border-line", i !== 0 && "border-dashed")} />
             </div>
-          );
-        })}
+          ))}
+        </div>
+        <div role="radiogroup" aria-label="Daily schedule" className="relative flex" onPointerLeave={() => setHovered(null)}>
+          {days.map((day, i) => {
+            const date = dayDate(day.day);
+            const total = day.scheduled_minutes + day.meeting_minutes;
+            const checked = current === start + i;
+            const active = detail === day;
+            return (
+              <label key={day.day} className="relative min-w-0 flex-1 cursor-pointer"
+                onPointerEnter={(event) => { if (event.pointerType === "mouse") setHovered(i); }}>
+                <input
+                  type="radio" className="peer sr-only" name={group} checked={checked}
+                  onFocus={() => setHovered(null)}
+                  onChange={() => { setSelected(start + i); setHovered(null); }}
+                  aria-label={`${shortDate(date)}, ${formatDuration(day.scheduled_minutes)} work, ${formatDuration(day.meeting_minutes)} meetings, free run: ${formatDuration(day.longest_free_run_minutes)}`}
+                />
+                <span className="flex flex-col items-center rounded-lg peer-focus-visible:outline-2 peer-focus-visible:outline-accent" aria-hidden>
+                  <span className={cn("relative flex h-44 w-[72%] max-w-14 flex-col justify-end rounded-t-lg transition-colors sm:h-56", active && "bg-ai-soft")}>
+                    {total > 0 ? (
+                      <motion.span
+                        className="flex origin-bottom flex-col overflow-hidden rounded-t-[6px] motion-safe:transition-[height] motion-safe:duration-300"
+                        style={{ height: `${total / ceiling * 100}%` }}
+                        initial={reduced ? false : { scaleY: 0 }}
+                        animate={{ scaleY: 1 }}
+                        transition={{ ...spring, delay: i * 0.018 }}
+                      >
+                        <span className={meetings} style={{ flexGrow: day.meeting_minutes }} />
+                        <span className={work} style={{ flexGrow: day.scheduled_minutes }} />
+                      </motion.span>
+                    ) : (
+                      <span className="h-1 rounded-full bg-line" />
+                    )}
+                    <span className={cn("absolute left-1/2 size-2.5 -translate-x-1/2 translate-y-1/2", free)}
+                      style={{ bottom: `${day.longest_free_run_minutes / ceiling * 100}%` }} />
+                  </span>
+                  <span className={cn("mt-2 text-xs font-medium", active ? "text-ai-ink" : "text-fg-muted")}>
+                    {date.toLocaleDateString(undefined, { weekday: "short" })}
+                  </span>
+                  <span className={cn("mt-0.5 grid size-8 place-items-center rounded-full text-sm font-semibold tabular-nums",
+                    checked ? "bg-accent text-on-accent" : active && "bg-ai-soft text-ai-ink")}>
+                    {date.getDate()}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
       </div>
-      <div className="mt-4 border-t border-black/[0.06] pt-3 text-[11.5px] font-medium text-fg-muted">
-        Baseline: {formatDuration(data.window_minutes_per_day)} working day.
+      <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-sunk px-3 py-3 text-[13px] font-medium tabular-nums sm:flex sm:flex-wrap sm:items-center sm:gap-x-6 sm:px-4 sm:text-sm">
+        <span className="font-semibold">{dayDate(detail.day).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>
+        <LegendKey mark={work}>{formatDuration(detail.scheduled_minutes)} work</LegendKey>
+        <LegendKey mark={meetings}>{formatDuration(detail.meeting_minutes)} meetings</LegendKey>
+        <LegendKey mark={free}>{formatDuration(detail.longest_free_run_minutes)} free block</LegendKey>
       </div>
-    </div>
+    </section>
   );
 }
 
 function Breakdown({ rows }: { rows: Analytics["by_kind"] }) {
+  const reduced = useReducedMotion();
   if (!rows.length) {
-    return <p className="text-[13.5px] text-fg-muted">Nothing scheduled yet.</p>;
+    return <p className="text-sm text-fg-muted">Nothing scheduled yet.</p>;
   }
-  const top = rows[0]!.minutes;
   return (
-    <ul className="space-y-3.5">
+    <ul className="space-y-4">
       {rows.map((row, i) => (
-        <li key={row.label} className="group">
-          <div className="mb-1.5 flex items-baseline justify-between gap-3">
-            <span className="text-[14px] font-semibold capitalize text-fg">{row.label}</span>
-            <span className="tabular text-[12.5px] font-medium text-fg-muted">
+        <li key={row.label}>
+          <div className="mb-1.5 flex items-baseline justify-between gap-3 text-sm font-medium">
+            <span className="capitalize">{/^P[1-4]$/.test(row.label) ? PRIORITY_NAME[Number(row.label[1]) as Priority] : row.label}</span>
+            <span className="text-fg-muted tabular-nums">
               {formatDuration(row.minutes)}
-              <span className="ml-2 text-indigo-600 font-semibold">{Math.round(row.share * 100)}%</span>
+              <span className="ml-3 inline-block min-w-10 text-right font-semibold text-fg">{Math.round(row.share * 100)}%</span>
             </span>
           </div>
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-sunk">
-            <div
-              className="h-full rounded-full transition-[width] duration-300"
-              style={{
-                width: `${Math.max(3, (row.minutes / top) * 100)}%`,
-                background: `color-mix(in srgb, ${SERIES.scheduled} ${100 - i * 14}%, var(--color-line))`,
-              }}
+          <div className="h-2.5 overflow-hidden rounded-full bg-sunk" aria-hidden>
+            <motion.div
+              className={cn("h-full origin-left rounded-full motion-safe:transition-[width] motion-safe:duration-300", fills[row.label] ?? "bg-accent")}
+              style={{ width: `${row.share * 100}%` }}
+              initial={reduced ? false : { scaleX: 0 }}
+              animate={{ scaleX: 1 }}
+              transition={{ ...spring, delay: i * 0.04 }}
             />
           </div>
         </li>
