@@ -29,7 +29,47 @@ export interface Unmet {
   shortfall_minutes: number;
 }
 
+export interface Repeat {
+  count: number;
+  timezone: string;
+}
+
+export interface FixedEvent {
+  repeat?: Repeat | null;
+  id: string;
+  title: string;
+  description: string;
+  start: string;
+  end: string;
+  category: string;
+  color: string;
+  tags: string[];
+}
+
+export interface EventResult {
+  id: string;
+  sync: "pending" | "synced" | "local";
+  message: string;
+}
+
+export interface DayPreview {
+  date: string;
+  model: string;
+  timezone: string;
+  suggestions: {
+    title: string;
+    start: string;
+    end: string;
+    reason: string;
+    repeat?: Repeat | null;
+    last_start?: string | null;
+    conflicts?: string[] | null;
+  }[];
+  unscheduled: string[];
+}
+
 export interface Busy {
+  fixed?: FixedEvent | null;
   label: string;
   start: string;
   end: string;
@@ -37,6 +77,10 @@ export interface Busy {
 }
 
 export interface Plan {
+  calendar_days?: number;
+  timezone?: string;
+  planner_start_min?: number;
+  planner_end_min?: number;
   blocks: Block[];
   unmet: Unmet[];
   busy: Busy[];
@@ -120,8 +164,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // deliberately - surface that rather than a bare status code.
     let detail = `${response.status} ${response.statusText}`;
     try {
-      const body = (await response.json()) as { detail?: string };
-      if (body.detail) detail = body.detail;
+      const body = (await response.json()) as { detail?: string | { msg: string }[] };
+      if (typeof body.detail === "string" && body.detail) detail = body.detail;
+      if (Array.isArray(body.detail)) {
+        detail = body.detail.map((issue) => issue.msg).filter(Boolean).join(". ") || detail;
+      }
     } catch {
       /* non-JSON error body; keep the status line */
     }
@@ -131,6 +178,25 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  aiModel: (signal: AbortSignal) =>
+    request<{ provider: string; model: string }>("/api/ai/model", { cache: "no-store", signal }),
+  // A cold local model may need more than a minute. The server owns the
+  // inference timeout. Cancelling a preview never affects saved events.
+  previewDay: (
+    date: string, goals: string, signal: AbortSignal,
+    bounds?: { start_min: number; end_min: number },
+  ) =>
+    request<DayPreview>("/api/plan/day/preview", {
+      method: "POST",
+      body: JSON.stringify({ date, goals, ...bounds }),
+      signal,
+    }),
+  createEvent: (body: Omit<FixedEvent, "id"> & { check_availability?: boolean }) =>
+    request<EventResult>("/api/events", { method: "POST", body: JSON.stringify(body) }),
+  updateEvent: (id: string, body: Omit<FixedEvent, "id">) =>
+    request<EventResult>(`/api/events/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  removeEvent: (id: string, series = false) =>
+    request<EventResult>(`/api/events/${encodeURIComponent(id)}${series ? "?series=true" : ""}`, { method: "DELETE" }),
   plan: () => request<Plan>("/api/plan"),
   resolve: () => request<Plan>("/api/plan/solve", { method: "POST" }),
   intents: () => request<Intent[]>("/api/intents"),
@@ -257,7 +323,7 @@ export const sync = {
       method: "POST",
       body: JSON.stringify({ token: credential }),
     }),
-  google: () => request<{ events: number; blocks: number }>("/api/sync/google", { method: "POST" }),
+  google: () => request<{ events: number; blocks: number } & Partial<CalendarPushResult>>("/api/sync/google", { method: "POST" }),
   outlook: () =>
     request<{ events: number; blocks: number }>("/api/sync/outlook", { method: "POST" }),
 };

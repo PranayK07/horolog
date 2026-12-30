@@ -1,7 +1,8 @@
 """Schema-enforced extraction, across any LLM you can point it at.
 
-Two providers, because the two wire formats are genuinely different — this is
-not an abstraction invented for symmetry:
+Supported response formats:
+
+    ollama      Native /api/chat with a JSON schema and no cloud API key.
 
     openai      `response_format: {type: "json_schema", ...}`
                 Ollama, vLLM, SGLang, llama.cpp, OpenAI, Groq, Together —
@@ -134,6 +135,57 @@ class OpenAICompatible:
                 ) from exc
 
 
+class OllamaProvider:
+    """Native Ollama structured output, also accepting a configured /v1 suffix."""
+
+    def __init__(self, base_url: str, model: str, timeout: float) -> None:
+        self._url = base_url.rstrip("/").removesuffix("/v1") + "/api/chat"
+        self._model = model
+        self._timeout = timeout
+
+    async def complete(self, system: str, user: str, schema: dict[str, Any], name: str) -> str:
+        body = {
+            "model": self._model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "format": schema,
+            "stream": False,
+            "keep_alive": "5m",
+            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 3200},
+        }
+        # Keep local prompts off HTTP proxies. Never follow redirects or retry on a cloud API.
+        async with httpx.AsyncClient(timeout=self._timeout, trust_env=False) as http:
+            try:
+                response = await http.post(self._url, json=body)
+            except httpx.TimeoutException as exc:
+                raise ProviderError(
+                    f"Ollama timed out loading or running {self._model}. Retry once it is warm."
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise ProviderError(
+                    "Horolog could not reach Ollama. Reopen Horolog.command to start the "
+                    "local model and check the connection from Docker."
+                ) from exc
+        if response.status_code == 404:
+            raise ProviderError(
+                f"Ollama model {self._model} was not found. Reopen Horolog.command to load it."
+            )
+        if not response.is_success:
+            raise ProviderError(
+                f"Ollama returned HTTP {response.status_code} for {self._model}. "
+                "Check the model and available memory."
+            )
+        try:
+            raw = response.json()["message"]["content"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ProviderError("Ollama returned an unreadable response. Try again.") from exc
+        if not isinstance(raw, str) or not raw.strip():
+            raise ProviderError("Ollama returned an empty response. Retry the request.")
+        return raw
+
+
 class AnthropicProvider:
     """Claude via the official SDK.
 
@@ -167,6 +219,8 @@ class AnthropicProvider:
 
 def build_provider() -> Provider:
     cfg = settings()
+    if cfg.llm_provider == "ollama":
+        return OllamaProvider(cfg.llm_base_url, cfg.llm_model, cfg.llm_timeout_s)
     if cfg.llm_provider == "anthropic":
         return AnthropicProvider(cfg.llm_model, cfg.llm_api_key, cfg.llm_timeout_s)
     return OpenAICompatible(cfg.llm_base_url, cfg.llm_model, cfg.llm_api_key, cfg.llm_timeout_s)

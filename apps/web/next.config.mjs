@@ -11,6 +11,8 @@ const config = {
 
   // Opening the dev server from another device on the LAN otherwise warns on
   // every asset request.
+  // Allow for a cold model and one validation retry on the API proxy.
+  experimental: { proxyTimeout: 390_000 },
   allowedDevOrigins: ["localhost", "127.0.0.1"],
 
   // Proxy the API through this origin so the browser only ever talks to one

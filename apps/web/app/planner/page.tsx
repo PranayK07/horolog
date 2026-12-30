@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Glyph, KIND_LABEL } from "@/app/components/Glyph";
 import { PRIORITY_LABEL, RULE } from "@/app/components/Grid";
+import { CommandBar } from "@/app/components/CommandBar";
 import { Shell } from "@/app/components/Shell";
-import { api, formatDuration, minutesBetween, type Plan, type Block, type Busy } from "@/app/lib/api";
-import { EventManager, type Event } from "@/components/ui/event-manager";
+import { api, formatDuration, minutesBetween, type Plan, type Block, type Busy, type FixedEvent, type EventResult, type Priority } from "@/app/lib/api";
+import { Button } from "@/components/ui/button";
+import { DayPlanner } from "./DayPlanner";
+import { EventManager, type CalendarActions, type Event } from "@/components/ui/event-manager";
 import Link from "next/link";
 import {
   Download,
@@ -44,6 +47,19 @@ const COLORS = [
 ];
 
 const EXTERNAL_PREFIX = "external-";
+const FIXED_PREFIX = "fixed-";
+
+function fixedPayload(event: Omit<Event, "id">): Omit<FixedEvent, "id"> {
+  return {
+    title: event.title.trim(),
+    description: event.description ?? "",
+    start: event.startTime.toISOString(),
+    end: event.endTime.toISOString(),
+    category: event.category ?? "Focus",
+    color: event.color,
+    tags: event.tags ?? [],
+  };
+}
 
 function kindToCategory(kind: string): string {
   return kind.charAt(0).toUpperCase() + kind.slice(1);
@@ -78,32 +94,62 @@ function blocksToEvents(blocks: Block[]): Event[] {
   });
 }
 
-/** Real, immovable commitments — meetings, decompression buffers, accepted
- *  bookings. Rendered read-only: nothing the solver placed may ever overlap
- *  these, and the planner has to show *why* rather than leave a silent gap. */
+/** Imported commitments stay read-only. Locally created events have stable IDs
+ *  and exact timestamps independent of the solver’s busy-slot boundaries. */
 function busyToEvents(busy: Busy[]): Event[] {
-  return busy.map((event, index) => ({
-    id: `${EXTERNAL_PREFIX}${index}`,
-    title: event.label || "Busy",
-    description: `External · ${event.source}`,
-    startTime: new Date(event.start),
-    endTime: new Date(event.end),
-    color: "slate",
-    category: "External",
-    tags: ["Locked"],
-  }));
+  return busy.map((event, index) => {
+    const fixed = event.fixed;
+    if (event.source === "fixed" && fixed) {
+      const priority = ([1, 2, 3, 4] as Priority[]).find((p) => PRIORITY_COLOR[p] === fixed.color);
+      return {
+        id: FIXED_PREFIX + fixed.id + (fixed.repeat ? "@" + fixed.start : ""),
+        editable: !fixed.repeat,
+        series: fixed.repeat ? { ...fixed.repeat, masterId: FIXED_PREFIX + fixed.id } : undefined,
+        title: fixed.title,
+        description: fixed.description,
+        startTime: new Date(fixed.start),
+        endTime: new Date(fixed.end),
+        category: fixed.category,
+        color: fixed.color,
+        tags: fixed.tags,
+        priority,
+      };
+    }
+    return {
+      id: EXTERNAL_PREFIX + index,
+      title: event.label || "Busy",
+      description: `External · ${event.source}`,
+      startTime: new Date(event.start),
+      endTime: new Date(event.end),
+      color: "slate",
+      category: "External",
+      tags: ["Locked"],
+      readOnly: true,
+    };
+  });
 }
 
 export default function Planner() {
+  const [flexibleOpen, setFlexibleOpen] = useState(false);
+  const calendar = useRef<CalendarActions>(null);
+  const [planningDay, setPlanningDay] = useState<string | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [notice, setNotice] = useState<EventResult | null>(null);
+  const revision = useRef(0);
+
   const load = useCallback(async () => {
+    const requestId = ++revision.current;
     try {
-      setPlan(await api.plan());
+      const next = await api.plan();
+      if (requestId !== revision.current) return;
+      setPlan(next);
       setError(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not reach the scheduler.");
+      if (requestId === revision.current) {
+        setError(caught instanceof Error ? caught.message : "Could not load your schedule.");
+      }
     }
   }, []);
 
@@ -111,9 +157,15 @@ export default function Planner() {
     void load();
   }, [load]);
 
-  const scheduledMinutes = useMemo(
-    () => plan?.blocks.reduce((sum, b) => sum + minutesBetween(b.start, b.end), 0) ?? 0,
+  const calendarEvents = useMemo(
+    () => [...blocksToEvents(plan?.blocks ?? []), ...busyToEvents(plan?.busy ?? [])],
     [plan],
+  );
+
+  const scheduledMinutes = useMemo(
+    () => calendarEvents.filter((event) => !event.readOnly)
+      .reduce((sum, event) => sum + (event.endTime.getTime() - event.startTime.getTime()) / 60000, 0),
+    [calendarEvents],
   );
   const movedCount = useMemo(
     () =>
@@ -121,49 +173,38 @@ export default function Planner() {
     [plan],
   );
 
-  const calendarEvents = useMemo(
-    () => [...blocksToEvents(plan?.blocks ?? []), ...busyToEvents(plan?.busy ?? [])],
-    [plan],
-  );
+  // Let the dialog retain its draft if a mutation fails. A successful local
+  // save with a pending Google push must never cause a second POST on retry.
+  async function mutateEvent(save: () => Promise<EventResult | void>) {
+    setNotice(null);
+    setError(null);
+    const result = await save();
+    if (result) setNotice(result);
+    await load();
+  }
 
-  const handleEventCreate = useCallback(
-    async (event: Omit<Event, "id">) => {
-      try {
-        const durationMinutes = Math.round(
-          (event.endTime.getTime() - event.startTime.getTime()) / 60000,
-        );
-        const text = `${event.title} for ${durationMinutes} minutes`;
-        await api.capture(text);
-        await load();
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : "Failed to create event.");
-      }
-    },
-    [load],
-  );
+  function handleEventCreate(event: Omit<Event, "id">) {
+    return mutateEvent(() => api.createEvent(fixedPayload(event)));
+  }
 
-  const handleEventDelete = useCallback(
-    async (id: string) => {
-      if (id.startsWith(EXTERNAL_PREFIX)) {
-        setError("That's a real calendar event, not one Horolog placed — remove it at the source and re-sync.");
-        return;
-      }
-      try {
-        // id is `${intent_id}-${occurrence}-${chunk}` — strip both trailing
-        // numeric segments to recover the bare intent_id.
-        const parts = id.split("-");
-        const intentId = parts.length > 2 ? parts.slice(0, -2).join("-") : parts[0] ?? id;
-        await api.remove(intentId);
-        await load();
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : "Failed to delete event.");
-      }
-    },
-    [load],
-  );
+  function handleEventUpdate(id: string, event: Event) {
+    if (!id.startsWith(FIXED_PREFIX)) throw new Error("Only local events can be edited here.");
+    return mutateEvent(() => api.updateEvent(id.slice(FIXED_PREFIX.length), fixedPayload(event)));
+  }
+
+  function handleEventDelete(id: string, series = false) {
+    if (id.startsWith(FIXED_PREFIX)) {
+      return mutateEvent(() => api.removeEvent(id.slice(FIXED_PREFIX.length), series));
+    }
+    if (id.startsWith(EXTERNAL_PREFIX)) {
+      throw new Error("Remove this event from its original calendar and sync again.");
+    }
+    return mutateEvent(() => api.remove(id.replace(/-\d+-\d+$/, "")));
+  }
 
   return (
-    <Shell onPlanChange={load}>
+    <Shell onPlanChange={load} onAddTime={() => plan && setPlanningDay(plan.origin.slice(0, 10))}>
+      <CommandBar open={flexibleOpen} onClose={() => setFlexibleOpen(false)} onCaptured={() => void load()} />
       <main className="mx-auto max-w-[1440px] px-6 py-8">
         {/* Header */}
         <header className="mb-7 flex flex-wrap items-end justify-between gap-4">
@@ -172,7 +213,7 @@ export default function Planner() {
             <p className="mt-1 text-[13.5px] text-fg-muted">
               {plan ? (
                 <span className="inline-flex items-center gap-2">
-                  <span className="font-semibold text-fg">{plan.blocks.length} blocks</span>
+                  <span className="font-semibold text-fg">{calendarEvents.filter((event) => !event.readOnly).length} blocks</span>
                   <span>·</span>
                   <span>{formatDuration(scheduledMinutes)} scheduled</span>
                   <span>·</span>
@@ -184,14 +225,39 @@ export default function Planner() {
             </p>
           </div>
 
-          <a
-            href="/api/plan.ics"
-            className="inline-flex h-9.5 items-center gap-1.5 rounded-xl border border-black/[0.08] bg-surface px-4 text-[13px] font-semibold text-fg shadow-sm transition-all duration-150 hover:bg-sunk hover:shadow-md"
-          >
-            <Download size={14} className="text-fg-muted" />
-            Export .ics
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" className="h-9.5" onClick={() => setFlexibleOpen(true)}>
+              Flexible task
+            </Button>
+            <Button className="h-9.5" disabled={!plan} onClick={() => plan && setPlanningDay(plan.origin.slice(0, 10))}>
+              <Sparkles size={16} /> Plan with AI
+            </Button>
+            <a
+              href="/api/plan.ics"
+              className="inline-flex h-9.5 items-center gap-1.5 rounded-xl border border-black/[0.08] bg-surface px-4 text-[13px] font-semibold text-fg shadow-sm transition-all duration-150 hover:bg-sunk hover:shadow-md"
+            >
+              <Download size={14} className="text-fg-muted" />
+              Export .ics
+            </a>
+          </div>
         </header>
+
+        {planningDay && plan && (
+          <DayPlanner
+            initialDay={planningDay}
+            plan={plan}
+            onDismiss={() => setPlanningDay(null)}
+            onExact={(day) => {
+              setPlanningDay(null);
+              calendar.current?.openExact(day);
+            }}
+            onSaved={async (result, day) => {
+              setNotice(result);
+              if (day) calendar.current?.showDay(day);
+              await load();
+            }}
+          />
+        )}
 
         {error && (
           <div className="mb-6 rounded-card border border-red-200/80 bg-red-50/60 p-4 shadow-sm">
@@ -199,10 +265,17 @@ export default function Planner() {
               <AlertTriangle size={16} />
               <span>{error}</span>
             </div>
-            <p className="mt-1 text-[12.5px] text-fg-muted">
-              Ensure the backend API is running — check the terminal `npm run dev` is in for
-              which port it picked.
-            </p>
+            <button type="button" onClick={load} className="mt-2 text-sm underline">Reload schedule</button>
+          </div>
+        )}
+
+        {notice && (
+          <div role="status" className={`mb-5 flex items-center justify-between gap-3 rounded-card border p-4 text-sm ${
+            notice.sync === "pending" ? "border-amber-300 bg-amber-50 text-amber-950" : "border-black/10 bg-surface text-fg"
+          }`}>
+            <span>{notice.message}</span>
+            {notice.sync === "pending" && <Link href="/connect" className="shrink-0 underline">Calendars &amp; Sync</Link>}
+            <button type="button" className="shrink-0 underline" onClick={() => setNotice(null)}>Dismiss</button>
           </div>
         )}
 
@@ -210,15 +283,15 @@ export default function Planner() {
           <div className="mb-6 rounded-card border border-black/[0.08] bg-surface p-5 shadow-sm">
             <h2 className="text-[14px] font-semibold text-fg">Nothing scheduled yet</h2>
             <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
-              A fresh install starts with an empty calendar on purpose — nothing is faked. Get a
-              real week on the board with any of these:
+              Add your first event or connect an existing calendar.
             </p>
             <ul className="mt-3 space-y-2 text-[13px] text-fg-muted">
+              <li>Use <strong>Plan with AI</strong> to fit tasks around your day, or choose <strong>Exact time</strong> for a fixed appointment.</li>
               <li className="flex items-center gap-2">
                 <kbd className="tabular inline-flex items-center gap-0.5 rounded-md border border-black/[0.08] bg-sunk px-1.5 py-0.5 text-[10.5px] font-mono">
                   <Command size={10} />K
                 </kbd>
-                capture something in plain language, e.g. &ldquo;gym 3x a week, an hour each&rdquo;
+                preview your day or a weekly series
               </li>
               <li className="flex items-center gap-2">
                 <Link2 size={13} className="text-accent" />
@@ -227,22 +300,19 @@ export default function Planner() {
                 </Link>
                 {" "}to pull in what you already have
               </li>
-              <li className="flex items-center gap-2">
-                <span className="rounded-md border border-black/[0.08] bg-sunk px-1.5 py-0.5 font-mono text-[10.5px]">
-                  npm run seed:demo
-                </span>
-                for a sample week, if you're just trying it out
-              </li>
             </ul>
           </div>
         )}
 
         {/* Calendar + Sidebar */}
-        <div className="grid gap-6 lg:grid-cols-[1fr_270px]">
-          <section aria-label="Calendar view">
+        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_250px]">
+          <section aria-label="Calendar view" className="min-w-0">
             <EventManager
+              calendarRef={calendar}
+              onPlanDay={setPlanningDay}
               events={calendarEvents}
               onEventCreate={handleEventCreate}
+              onEventUpdate={handleEventUpdate}
               onEventDelete={handleEventDelete}
               categories={["Task", "Habit", "Focus", "Buffer", "Meeting", "External"]}
               availableTags={["Critical", "High", "Normal", "Low", "Moved", "Locked", "High Energy", "Medium Energy", "Low Energy"]}

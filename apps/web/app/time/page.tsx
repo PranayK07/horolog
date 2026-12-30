@@ -9,7 +9,7 @@ import { api, formatDuration, minutesBetween, type IntentKind, type Plan } from 
 import { ArrowRight } from "lucide-react";
 
 function dayKey(iso: string): string {
-  return iso.slice(0, 10);
+  return new Date(iso).toDateString();
 }
 
 /** Live "today" view: a single-day timeline with a moving now-line, plus
@@ -41,10 +41,22 @@ export default function TimePage() {
 
   // `now` (not a frozen mount-time snapshot) so the day key rolls over if the
   // tab is left open past midnight instead of filtering forever for a stale day.
-  const todayKey = now.toISOString().slice(0, 10);
+  const todayKey = now.toDateString();
 
   const todaysBlocks = useMemo(
-    () => (plan ? plan.blocks.filter((b) => dayKey(b.start) === todayKey) : []),
+    () => {
+      if (!plan) return [];
+      // Fixed and weekly events are stored alongside imported commitments.
+      // Include them so the cards agree with the visible calendar.
+      const reserved = plan.busy.map((event) => ({
+        title: event.label || "Busy",
+        start: event.start,
+        end: event.end,
+        kind: event.fixed ? "focus" as const : "meeting" as const,
+        priority: 3,
+      }));
+      return [...plan.blocks, ...reserved].filter((b) => dayKey(b.start) === todayKey);
+    },
     [plan, todayKey],
   );
 

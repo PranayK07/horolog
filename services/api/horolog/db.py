@@ -59,6 +59,37 @@ class BusyRow(Base):
     end_slot: Mapped[int] = mapped_column(Integer)
 
 
+class BusyTimeRow(Base):
+    """Absolute times for mirrored events, including sub-slot minutes and the original date.
+
+    Additive table keeps existing, slot-only rows readable until the next sync.
+    """
+
+    __tablename__ = "busy_times"
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    start_iso: Mapped[str] = mapped_column(String(48))
+    end_iso: Mapped[str] = mapped_column(String(48))
+
+
+class FixedEventRow(Base):
+    __tablename__ = "fixed_events"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    state: Mapped[str] = mapped_column(String(16), index=True)
+    calendar_id: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    etag: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CalendarGrantRow(Base):
+    """Verified provider scopes. Legacy read-only connections have no row."""
+
+    __tablename__ = "calendar_grants"
+
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    scope: Mapped[str] = mapped_column(Text)
+
+
 class PlanRow(Base):
     __tablename__ = "plans"
 

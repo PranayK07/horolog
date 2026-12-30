@@ -28,11 +28,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
-from horolog import oauth, security
+from horolog import day_ai, fixed, fixed_sync, oauth, security, weekly
 from horolog.analytics import Analytics, analyse
 from horolog.capture import capture, to_payload
 from horolog.db import (
     BusyRow,
+    BusyTimeRow,
+    FixedEventRow,
     IntentRow,
     SyncedBlockRow,
     init_db,
@@ -75,6 +77,7 @@ from horolog.providers import (
     SyncError,
     decompression_buffers,
     to_ics,
+    to_interval,
 )
 from horolog.settings import settings
 from horolog.solver.solve import merge_busy, solve
@@ -211,6 +214,7 @@ class BusyIn(BaseModel):
     start: LocalDateTime
     end: LocalDateTime
     source: str = "manual"
+    fixed: dict[str, Any] | None = None
 
 
 class BlockOut(BaseModel):
@@ -242,6 +246,10 @@ class PlanOut(BaseModel):
     generated_at: datetime
     origin: datetime
     horizon_days: int
+    calendar_days: int
+    timezone: str
+    planner_start_min: int
+    planner_end_min: int
 
 
 # --------------------------------------------------------------------------
@@ -323,6 +331,13 @@ async def health(db: AsyncSession = Depends(session)) -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/ai/model")
+async def ai_model() -> dict[str, str]:
+    """User-facing identity only. Do not return the server address or credentials."""
+    cfg = settings()
+    return {"provider": cfg.llm_provider, "model": cfg.llm_model}
+
+
 @app.get("/api/intents")
 async def list_intents(db: AsyncSession = Depends(session)) -> list[dict[str, Any]]:
     rows = (await db.execute(select(IntentRow))).scalars().all()
@@ -375,6 +390,10 @@ async def capture_intent(body: CaptureIn, db: AsyncSession = Depends(session)) -
     placer, so the worst a bad extraction can do is create a wrong-looking
     intent the user can delete.
     """
+    # An unbounded intent stores neither weekday nor end date. Never silently
+    # convert a dated commitment to a floating task through a legacy client.
+    if weekly.names_calendar_day(body.text) or weekly.has_bounded_repeat(body.text):
+        raise HTTPException(422, "Use Plan with AI for dated tasks and weekly events.")
     try:
         custom_provider: Provider | None = None
         if body.provider and body.provider != "default" and body.model:
@@ -400,6 +419,8 @@ async def capture_intent(body: CaptureIn, db: AsyncSession = Depends(session)) -
         # it. The UI falls back to the manual form on this status.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (ProviderError, httpx.HTTPError, RuntimeError) as exc:
+        if custom_provider is None and settings().llm_provider == "ollama":
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         raise HTTPException(status_code=503, detail=f"language model unreachable: {exc}") from exc
 
     payload = to_payload(draft, origin())
@@ -512,6 +533,126 @@ async def update_intent(
     return intent.model_dump(mode="json")
 
 
+# Single API worker, shared with the timer. Never race two publishes or an edit
+# against a read of the same event on Google.
+_calendar_lock = asyncio.Lock()
+
+
+def _writes(provider: str) -> bool:
+    return settings().calendar_writeback_enabled or (
+        provider == "google" and settings().google_writeback_enabled
+    )
+
+
+@app.get("/api/calendar/google/status")
+async def google_status(db: AsyncSession = Depends(session)) -> dict[str, Any]:
+    return {
+        "enabled": _writes("google"),
+        "authorized": await oauth.google_can_write(db),
+        "minutes": settings().sync_interval_minutes,
+        "pending": len(
+            (
+                await db.scalars(select(FixedEventRow.id).where(FixedEventRow.state != "synced"))
+            ).all()
+        ),
+    }
+
+
+async def _save_fixed(db: AsyncSession, ident: str, *, removed: bool = False) -> dict[str, str]:
+    # Save the exact event and the resulting plan together before contacting Google.
+    await db.flush()
+    await _replan(db)
+    action = "Removed" if removed else "Saved"
+    result = {"id": ident, "sync": "local", "message": f"{action} in Horolog."}
+    if not _writes("google"):
+        return result
+    result["sync"] = "pending"
+    try:
+        async with asyncio.timeout(25):
+            if not await oauth.google_can_write(db):
+                result["message"] += " Reconnect Google in Calendars to enable two-way sync."
+                return result
+            await _push_locked(db, "google", fixed_only=True)
+    except Exception as exc:
+        await db.rollback()
+        logger.warning("Fixed event sync pending (%s)", type(exc).__name__)
+        result["message"] += " " + (
+            str(exc.detail)
+            if isinstance(exc, HTTPException)
+            else "Google sync pending. Retry from Calendars."
+        )
+        return result
+    return {"id": ident, "sync": "synced", "message": f"{action} in Horolog and Google Calendar."}
+
+
+class NewEvent(fixed.FixedIn):
+    check_availability: bool = Field(default=False, exclude=True)
+
+
+@app.post("/api/events", status_code=201)
+async def add_event(body: NewEvent, db: AsyncSession = Depends(session)) -> dict[str, str]:
+    async with _calendar_lock:
+        base = origin()
+        days = settings().calendar_days
+        if body.repeat or body.check_availability:
+            payload = fixed.validated(body, base, days)
+            instances = fixed.occurrences(payload)
+            last_end = datetime.fromisoformat(instances[-1]["end"])
+            if last_end > base + timedelta(days=days):
+                raise HTTPException(422, "This series extends beyond the calendar window.")
+            occupied = await _availability_snapshot(db, body.start, last_end)
+            conflicts = weekly.Conflicts(occupied)
+            for event in instances:
+                a, b = datetime.fromisoformat(event["start"]), datetime.fromisoformat(event["end"])
+                if conflicts.overlaps(a, b):
+                    stamp = a.astimezone(settings().zone)
+                    raise HTTPException(
+                        409, f"{stamp:%a, %b %d at %I:%M %p} is busy. Review the plan again."
+                    )
+        row = await fixed.create(db, body, base, days)
+        return await _save_fixed(db, row.id)
+
+
+async def _find_fixed(db: AsyncSession, ident: str) -> FixedEventRow:
+    row = await db.get(FixedEventRow, ident)
+    if row is None or row.state == "deleted":
+        raise HTTPException(404, "This event is no longer in Horolog. Reload the planner.")
+    return row
+
+
+@app.put("/api/events/{ident}")
+async def edit_event(
+    ident: str, body: fixed.FixedIn, db: AsyncSession = Depends(session)
+) -> dict[str, str]:
+    async with _calendar_lock:
+        row = await _find_fixed(db, ident)
+        if row.payload.get("repeat") or body.repeat:
+            raise HTTPException(
+                409, "Edit individual occurrences in Google Calendar, then re-sync."
+            )
+        row.payload = fixed.validated(body, origin(), settings().calendar_days)
+        row.state = "dirty" if row.calendar_id else "new"
+        return await _save_fixed(db, row.id)
+
+
+@app.delete("/api/events/{ident}")
+async def remove_event(
+    ident: str, db: AsyncSession = Depends(session), series: bool = False
+) -> dict[str, str]:
+    async with _calendar_lock:
+        row = await _find_fixed(db, ident)
+        if row.payload.get("repeat") and not series:
+            raise HTTPException(409, "Confirm removing the entire series first.")
+        if row.calendar_id:
+            row.state = "deleted"
+        else:
+            await db.delete(row)
+            await db.flush()
+            await _replan(db)
+            return {"id": ident, "sync": "local", "message": "Removed from Horolog."}
+        return await _save_fixed(db, ident, removed=True)
+
+
 @app.put("/api/busy", status_code=200)
 async def replace_busy(body: list[BusyIn], db: AsyncSession = Depends(session)) -> dict[str, int]:
     """Replace the hand-entered calendar.
@@ -527,24 +668,23 @@ async def replace_busy(body: list[BusyIn], db: AsyncSession = Depends(session)) 
     """
     base = origin()
     touched = {event.source for event in body} | {"manual"}
-    await db.execute(delete(BusyRow).where(BusyRow.source.in_(touched)))
+    await _clear_busy(db, touched)
     stored = 0
     for event in body:
         if event.end <= event.start:
             raise HTTPException(status_code=422, detail=f"{event.label!r} ends before it starts")
-        span = _clip(to_slot(event.start, base), to_slot(event.end, base))
+        span = to_interval(
+            uuid.uuid4().hex[:16],
+            event.label,
+            event.start,
+            event.end,
+            base,
+            settings().horizon_days,
+        )
         if span is None:
             continue
         stored += 1
-        db.add(
-            BusyRow(
-                id=uuid.uuid4().hex[:16],
-                source=event.source,
-                label=event.label,
-                start_slot=span[0],
-                end_slot=span[1],
-            )
-        )
+        _insert_busy(db, span.source_id, event.source, span, base)
     await db.commit()
     plan = await _replan(db)
     return {"events": stored, "blocks": len(plan.blocks)}
@@ -556,6 +696,75 @@ async def get_plan(db: AsyncSession = Depends(session)) -> PlanOut:
     if plan is None:
         plan = await _replan(db)
     return await _render(db, plan)
+
+
+@app.post("/api/plan/day/preview")
+async def preview_day(
+    body: day_ai.DayRequest, db: AsyncSession = Depends(session)
+) -> day_ai.Preview:
+    # Infer before opening a database transaction, then check real availability.
+    cfg = settings()
+    day_ai._check_day(body.date, origin())
+    recurrence = weekly.parse(body.goals)
+    if recurrence:
+        title = await weekly.name_activity(body.goals)
+        first = datetime.combine(body.date, datetime.min.time(), tzinfo=cfg.zone)
+        span = (
+            weekly.add_months(body.date, recurrence.span)
+            if recurrence.months
+            else (body.date + timedelta(weeks=recurrence.span + 1))
+        )
+        finish = datetime.combine(span, datetime.min.time(), tzinfo=cfg.zone) + timedelta(days=1)
+        async with _calendar_lock:
+            occupied = await _availability_snapshot(db, first, finish)
+        return weekly.preview(recurrence, title, body, occupied, datetime.now(cfg.zone))
+    body = weekly.resolve_day(body, origin().date())
+    draft = await day_ai.propose(body)
+    first = datetime.combine(body.date, datetime.min.time(), tzinfo=cfg.zone)
+    async with _calendar_lock:
+        occupied = await _availability_snapshot(db, first, first + timedelta(days=1))
+    return day_ai.place(
+        body.date,
+        draft,
+        occupied,
+        datetime.now(cfg.zone),
+        start_min=body.start_min,
+        end_min=body.end_min,
+    )
+
+
+async def _availability_snapshot(
+    db: AsyncSession, start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]]:
+    """Refresh primary availability for exactly this preview or save, without publishing."""
+    cfg = settings()
+    base = start.astimezone(cfg.zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    days = 1 + (end.astimezone(cfg.zone).date() - base.date()).days
+    if not 1 <= days <= cfg.calendar_days + 2:
+        raise HTTPException(422, "Check the requested date range.")
+    fresh = []
+    google = "google" in await oauth.connected_providers(db)
+    if google:
+        try:
+            token = await _resolve_credential(db, "google", "")
+            fresh = await GoogleCalendarProvider(token, cfg.zone).fetch(base, days)
+        except SyncError as exc:
+            raise HTTPException(
+                502, "Could not verify Google availability. Retry or reconnect Google."
+            ) from exc
+    plan = await load_previous_plan(db)
+    if plan is None:
+        plan = solve(await load_intents(db), await _busy(db), horizon_slots())
+    snapshot = await _render(db, plan)
+    occupied = [(b.start, b.end) for b in snapshot.blocks]
+    occupied.extend(
+        (b.start, b.end) for b in snapshot.busy if not (google and b.source == "google")
+    )
+    occupied.extend(
+        (b.exact_start or from_slot(b.start_slot, base), b.exact_end or from_slot(b.end_slot, base))
+        for b in fresh
+    )
+    return occupied
 
 
 @app.post("/api/plan/solve")
@@ -828,9 +1037,13 @@ async def sync_google(db: AsyncSession = Depends(session)) -> dict[str, int]:
     No body: the access token lives server-side (`/api/auth/google` put it
     there), never in a request from the browser.
     """
-    token = await _resolve_credential(db, "google", "")
-    provider = GoogleCalendarProvider(token, settings().zone)
-    return await _mirror(db, provider, "google")
+    async with _calendar_lock:
+        token = await _resolve_credential(db, "google", "")
+        provider = GoogleCalendarProvider(token, settings().zone)
+        result = await _mirror(db, provider, "google")
+        if _writes("google") and await oauth.google_can_write(db):
+            result.update(await _push_locked(db, "google"))
+        return result
 
 
 @app.post("/api/sync/outlook")
@@ -854,7 +1067,7 @@ async def push_calendar(
     explicit "sync now" a user reaches for after enabling write-back."""
     if body.provider not in oauth.CALENDAR_PROVIDERS:
         raise HTTPException(status_code=404, detail=f"unknown provider {body.provider!r}")
-    if not settings().calendar_writeback_enabled:
+    if not _writes(body.provider):
         raise HTTPException(
             status_code=409,
             detail="calendar write-back is disabled — set HOROLOG_CALENDAR_WRITEBACK_ENABLED=true",
@@ -1080,14 +1293,13 @@ async def book(
             )
 
     who = f"{body.name} <{body.email}>" if body.email else body.name
-    db.add(
-        BusyRow(
-            id=f"booking:{uuid.uuid4().hex[:12]}",
-            source="booking",
-            label=f"Booked: {who}"[:200],
-            start_slot=start,
-            end_slot=end,
-        )
+    ident = f"booking:{uuid.uuid4().hex[:12]}"
+    _insert_busy(
+        db,
+        ident,
+        "booking",
+        BusyInterval(source_id=ident, label=f"Booked: {who}"[:200], start_slot=start, end_slot=end),
+        base,
     )
     await db.commit()
     plan = await _replan(db)
@@ -1167,17 +1379,19 @@ async def _sync_connected_calendars(db: AsyncSession) -> None:
     for provider_name in oauth.CALENDAR_PROVIDERS:
         if provider_name not in connected:
             continue
-        token = await oauth.valid_access_token(db, settings(), provider_name)
-        if not token:
-            continue
-        provider: CalendarProvider = (
-            GoogleCalendarProvider(token, settings().zone)
-            if provider_name == "google"
-            else OutlookCalendarProvider(token, settings().zone)
-        )
         try:
-            await _mirror(db, provider, provider_name)
+            async with _calendar_lock:
+                token = await oauth.valid_access_token(db, settings(), provider_name)
+                if not token:
+                    continue
+                provider: CalendarProvider = (
+                    GoogleCalendarProvider(token, settings().zone)
+                    if provider_name == "google"
+                    else OutlookCalendarProvider(token, settings().zone)
+                )
+                await _mirror(db, provider, provider_name)
         except Exception as exc:  # see docstring: a scheduled tick must never kill the loop
+            await db.rollback()
             print(f"background sync: {provider_name} failed: {exc}", file=sys.stderr)
 
 
@@ -1188,15 +1402,22 @@ async def _push_connected_calendars(db: AsyncSession) -> None:
     failure (an expired token, an unreachable API) must not stop the other or
     the next tick.
     """
-    if not settings().calendar_writeback_enabled:
+    if not any(_writes(name) for name in oauth.CALENDAR_PROVIDERS):
         return
     connected = await oauth.connected_providers(db)
     for provider_name in oauth.CALENDAR_PROVIDERS:
-        if provider_name not in connected:
+        if provider_name not in connected or not _writes(provider_name):
             continue
         try:
+            if (
+                provider_name == "google"
+                and settings().google_writeback_enabled
+                and not await oauth.google_can_write(db)
+            ):
+                continue
             await _push_calendar(db, provider_name)
         except Exception as exc:  # a scheduled tick must never kill the loop
+            await db.rollback()
             print(f"background push: {provider_name} failed: {exc}", file=sys.stderr)
 
 
@@ -1211,9 +1432,12 @@ async def _sync_loop() -> None:
     interval_s = settings().sync_interval_minutes * 60
     while True:
         await asyncio.sleep(interval_s)
-        async with asynccontextmanager(session)() as db:
-            await _sync_connected_calendars(db)
-            await _push_connected_calendars(db)
+        try:
+            async with asynccontextmanager(session)() as db:
+                await _sync_connected_calendars(db)
+                await _push_connected_calendars(db)
+        except Exception as exc:
+            logger.warning("Calendar tick failed (%s). Retrying next interval.", type(exc).__name__)
 
 
 async def _mirror(db: AsyncSession, provider: CalendarProvider, source: str) -> dict[str, int]:
@@ -1223,28 +1447,37 @@ async def _mirror(db: AsyncSession, provider: CalendarProvider, source: str) -> 
     the upstream calendar, so a meeting deleted there has to free its slot here.
     Scoped to `source` so syncing an ICS feed does not wipe CalDAV events.
     """
+    base = origin()
     try:
-        events = await provider.fetch(origin(), settings().horizon_days)
+        events = await provider.fetch(base, settings().calendar_days)
     except SyncError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    await db.execute(delete(BusyRow).where(BusyRow.source == source))
+    await _clear_busy(db, {source})
     for event in events:
-        db.add(
-            BusyRow(
-                id=f"{source}:{uuid.uuid4().hex[:12]}",
-                source=source,
-                label=event.label,
-                start_slot=event.start_slot,
-                end_slot=event.end_slot,
-            )
-        )
+        _insert_busy(db, f"{source}:{uuid.uuid4().hex[:12]}", source, event, base)
     await db.commit()
     plan = await _replan(db)
     return {"events": len(events), "blocks": len(plan.blocks)}
 
 
 async def _push_calendar(db: AsyncSession, provider_name: str) -> dict[str, int]:
+    async with _calendar_lock:
+        return await _push_locked(db, provider_name)
+
+
+async def _push_locked(
+    db: AsyncSession, provider_name: str, *, fixed_only: bool = False
+) -> dict[str, int]:
+    try:
+        return await _publish(db, provider_name, fixed_only=fixed_only)
+    except SyncError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        raise HTTPException(502, "Calendar sync failed. Check the connection and retry.") from exc
+
+
+async def _publish(db: AsyncSession, provider_name: str, *, fixed_only: bool) -> dict[str, int]:
     """Diff the current plan against `synced_blocks` for one provider and
     apply only what changed on that provider's dedicated "Horolog" calendar —
     create, move, or remove one event per block that actually differs.
@@ -1262,23 +1495,12 @@ async def _push_calendar(db: AsyncSession, provider_name: str) -> dict[str, int]
         GoogleCalendarWriter(token) if provider_name == "google" else OutlookCalendarWriter(token)
     )
 
-    plan = await load_previous_plan(db) or await _replan(db)
-    base = origin()
-    titles = {i.id: i for i in await load_intents(db)}
-    current: dict[tuple[str, int, int], tuple[int, int, str]] = {
-        b.key: (
-            b.start_slot,
-            b.end_slot,
-            titles[b.intent_id].title if b.intent_id in titles else b.intent_id,
-        )
-        for b in plan.blocks
-    }
-
-    rows = list(
-        (await db.execute(select(SyncedBlockRow).where(SyncedBlockRow.provider == provider_name)))
-        .scalars()
-        .all()
-    )
+    if (
+        provider_name == "google"
+        and settings().google_writeback_enabled
+        and not await oauth.google_can_write(db)
+    ):
+        raise HTTPException(409, "Reconnect Google in Calendars to allow two-way sync.")
 
     created = moved = removed = 0
     async with httpx.AsyncClient(timeout=20.0) as client:
@@ -1286,6 +1508,42 @@ async def _push_calendar(db: AsyncSession, provider_name: str) -> dict[str, int]
             calendar_id = await writer.ensure_calendar(client)
         except SyncError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        if isinstance(writer, GoogleCalendarWriter):
+            try:
+                created, moved, removed = await fixed_sync.reconcile(
+                    db, client, writer, calendar_id
+                )
+            except SyncError:
+                # Earlier rows may have been updated before a later conflict.
+                await _replan(db)
+                raise
+            if moved or removed:
+                await _replan(db)
+        if fixed_only:
+            return {"created": created, "moved": moved, "removed": removed}
+
+        plan = await load_previous_plan(db) or await _replan(db)
+        base = origin()
+        titles = {i.id: i for i in await load_intents(db)}
+        current: dict[tuple[str, int, int], tuple[int, int, str]] = {
+            b.key: (
+                b.start_slot,
+                b.end_slot,
+                titles[b.intent_id].title if b.intent_id in titles else b.intent_id,
+            )
+            for b in plan.blocks
+        }
+
+        rows = list(
+            (
+                await db.execute(
+                    select(SyncedBlockRow).where(SyncedBlockRow.provider == provider_name)
+                )
+            )
+            .scalars()
+            .all()
+        )
 
         # Every stored row points at the calendar that existed on the last
         # push. If that no longer matches, the user deleted the Horolog
@@ -1378,7 +1636,36 @@ async def _push_calendar(db: AsyncSession, provider_name: str) -> dict[str, int]
     return {"created": created, "moved": moved, "removed": removed}
 
 
-async def _busy(db: AsyncSession) -> list[BusyInterval]:
+async def _clear_busy(db: AsyncSession, sources: set[str]) -> None:
+    ids = select(BusyRow.id).where(BusyRow.source.in_(sources))
+    await db.execute(delete(BusyTimeRow).where(BusyTimeRow.id.in_(ids)))
+    await db.execute(delete(BusyRow).where(BusyRow.source.in_(sources)))
+
+
+def _insert_busy(
+    db: AsyncSession, ident: str, source: str, event: BusyInterval, base: datetime
+) -> None:
+    db.add(
+        BusyRow(
+            id=ident,
+            source=source,
+            label=event.label,
+            start_slot=event.start_slot,
+            end_slot=event.end_slot,
+        )
+    )
+    db.add(
+        BusyTimeRow(
+            id=ident,
+            start_iso=(event.exact_start or from_slot(event.start_slot, base)).isoformat(),
+            end_iso=(event.exact_end or from_slot(event.end_slot, base)).isoformat(),
+        )
+    )
+
+
+async def _busy(
+    db: AsyncSession, local: dict[str, FixedEventRow] | None = None
+) -> list[BusyInterval]:
     """Every interval the calendar is already spoken for.
 
     The single place the mirror is read, so the solver, the analytics page, the
@@ -1387,14 +1674,24 @@ async def _busy(db: AsyncSession) -> list[BusyInterval]:
     function of the meetings, and persisting them would leave orphans behind
     every time a meeting moved.
     """
-    rows = (await db.execute(select(BusyRow))).scalars().all()
-    busy = [
-        BusyInterval(
-            source_id=row.id, start_slot=row.start_slot, end_slot=row.end_slot, label=row.label
-        )
-        for row in rows
-    ]
     cfg = settings()
+    base = origin()
+    days = cfg.horizon_days if local is None else cfg.calendar_days
+    rows = await db.execute(
+        select(BusyRow, BusyTimeRow).outerjoin(BusyTimeRow, BusyTimeRow.id == BusyRow.id)
+    )
+    busy = []
+    for row, times in rows:
+        start = (
+            datetime.fromisoformat(times.start_iso) if times else from_slot(row.start_slot, base)
+        )
+        end = datetime.fromisoformat(times.end_iso) if times else from_slot(row.end_slot, base)
+        entry = to_interval(row.id, row.label, start, end, base, days)
+        if entry is not None:
+            busy.append(entry)
+    if local is None:
+        local = await fixed.visible(db, base, days)
+    busy.extend(fixed.occupied(k, r, base, days) for k, r in local.items())
     if cfg.auto_buffer_enabled:
         busy += decompression_buffers(busy, cfg.auto_buffer_minutes)
     return busy
@@ -1413,6 +1710,7 @@ async def _render(db: AsyncSession, plan: Plan) -> PlanOut:
     titles = {i.id: i for i in await load_intents(db)}
     rows = (await db.execute(select(BusyRow))).scalars().all()
     sources = {row.id: row.source for row in rows}
+    local = await fixed.visible(db, base, settings().calendar_days)
     return PlanOut(
         blocks=[
             BlockOut(
@@ -1441,19 +1739,31 @@ async def _render(db: AsyncSession, plan: Plan) -> PlanOut:
         busy=[
             BusyIn(
                 label=event.label,
+                source="fixed",
+                start=datetime.fromisoformat(local[event.source_id].payload["start"]),
+                end=datetime.fromisoformat(local[event.source_id].payload["end"]),
+                fixed={**local[event.source_id].payload, "id": local[event.source_id].id},
+            )
+            if event.source_id in local
+            else BusyIn(
+                label=event.label,
                 # Derived buffers have no row of their own; the grid still has
                 # to show them, or time disappears with no visible reason.
                 source=sources.get(event.source_id, BUFFER_SOURCE),
-                start=from_slot(event.start_slot, base),
-                end=from_slot(event.end_slot, base),
+                start=event.exact_start or from_slot(event.start_slot, base),
+                end=event.exact_end or from_slot(event.end_slot, base),
             )
-            for event in await _busy(db)
+            for event in await _busy(db, local)
         ],
         solve_ms=plan.solve_ms,
         complete=plan.complete,
         generated_at=datetime.now(UTC),
         origin=base,
         horizon_days=settings().horizon_days,
+        calendar_days=settings().calendar_days,
+        timezone=settings().timezone,
+        planner_start_min=settings().planner_start_min,
+        planner_end_min=settings().planner_end_min,
     )
 
 

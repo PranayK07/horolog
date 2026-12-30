@@ -57,16 +57,22 @@ def to_interval(
 ) -> BusyInterval | None:
     """Clip an event to the horizon and convert it to slots, or drop it."""
     limit = origin + timedelta(days=horizon)
-    if end <= origin or start >= limit:
+    # The solver grid counts minutes on the local wall clock. Normalize an ISO
+    # fixed offset before subtracting the origin across a DST transition.
+    start, end = start.astimezone(origin.tzinfo), end.astimezone(origin.tzinfo)
+    if end <= origin or start >= limit or end <= start:
         return None
-    lo = to_slot(max(start, origin), origin)
-    hi = to_slot(min(end, limit), origin)
-    if hi <= lo:
-        # Sub-slot or zero-length events (reminders, pinned markers) occupy no
-        # schedulable time; keeping them would create empty intervals the
-        # domain model rejects.
-        return None
-    return BusyInterval(source_id=source_id, start_slot=lo, end_slot=hi, label=label[:200])
+    a, b = max(start, origin), min(end, limit)
+    lo = to_slot(a, origin)
+    hi = to_slot(b + timedelta(minutes=SLOT_MINUTES, microseconds=-1), origin)
+    return BusyInterval(
+        source_id=source_id,
+        start_slot=lo,
+        end_slot=hi,
+        label=label[:200],
+        exact_start=a,
+        exact_end=b,
+    )
 
 
 def parse_ics(text: str, origin: datetime, horizon_days: int, zone: ZoneInfo) -> list[BusyInterval]:

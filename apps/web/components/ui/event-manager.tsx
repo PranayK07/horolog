@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Glyph } from "@/app/components/Glyph"
 import { FILL, RULE } from "@/app/components/Grid"
-import type { IntentKind, Priority } from "@/app/lib/api"
+import type { IntentKind, Priority, Repeat } from "@/app/lib/api"
 
 export interface Event {
   id: string
@@ -38,6 +38,9 @@ export interface Event {
   endTime: Date
   color: string
   category?: string
+  series?: Repeat & { masterId: string }
+  editable?: boolean
+  readOnly?: boolean
   attendees?: string[]
   tags?: string[]
   /** When set, the card renders the same Glyph + accent-tint left-rule
@@ -49,16 +52,29 @@ export interface Event {
   kind?: IntentKind
 }
 
+export interface CalendarActions {
+  openExact: (date: string) => void
+  showDay: (date: string) => void
+}
+
 export interface EventManagerProps {
+  calendarRef?: React.Ref<CalendarActions>
+  onPlanDay?: (date: string) => void
   events?: Event[]
-  onEventCreate?: (event: Omit<Event, "id">) => void
-  onEventUpdate?: (id: string, event: Partial<Event>) => void
-  onEventDelete?: (id: string) => void
+  onEventCreate?: (event: Omit<Event, "id">) => void | Promise<void>
+  onEventUpdate?: (id: string, event: Event) => void | Promise<void>
+  onEventDelete?: (id: string, series?: boolean) => void | Promise<void>
   categories?: string[]
   colors?: { name: string; value: string; bg: string; text: string }[]
   defaultView?: "month" | "week" | "day" | "list"
   className?: string
   availableTags?: string[]
+}
+
+// Keep datetime-local values as strings while typing, including an empty
+// field. Only convert to real instants after validating both ends on save.
+function localInput(date: Date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
 
 const defaultColors = [
@@ -72,6 +88,8 @@ const defaultColors = [
 
 export function EventManager({
   events = [],
+  calendarRef,
+  onPlanDay,
   onEventCreate,
   onEventUpdate,
   onEventDelete,
@@ -84,18 +102,47 @@ export function EventManager({
   const [currentDate, setCurrentDate] = useState(new Date())
   const [view, setView] = useState<"month" | "week" | "day" | "list">(defaultView)
   const [selectedEvent, setSelectedEvent] = useState<Event | null>(null)
+  const [confirmSeries, setConfirmSeries] = useState(false)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
-  const [isCreating, setIsCreating] = useState(false)
   const [draggedEvent, setDraggedEvent] = useState<Event | null>(null)
-  const defaultColor = colors[0]?.value ?? "blue"
-  const defaultCategory = categories[0] ?? "Meeting"
-  const [newEvent, setNewEvent] = useState<Partial<Event>>({
+  const [saving, setSaving] = useState(false)
+  const [formError, setFormError] = useState("")
+  const isCreating = selectedEvent === null
+  const canEdit = isCreating ? !!onEventCreate : !!selectedEvent.editable && !!onEventUpdate
+  const emptyDraft = {
     title: "",
     description: "",
-    color: defaultColor,
-    category: defaultCategory,
-    tags: [],
-  })
+    start: "",
+    end: "",
+    color: colors.find((color) => color.value === "p3")?.value ?? colors[0]?.value ?? "blue",
+    category: categories.includes("Focus") ? "Focus" : categories[0] ?? "Meeting",
+    tags: [] as string[],
+  }
+  const [draft, setDraft] = useState(emptyDraft)
+
+  function openEditor(event?: Event, day?: string) {
+    setFormError("")
+    setConfirmSeries(false)
+    setSelectedEvent(event ?? null)
+    setDraft(event ? {
+      title: event.title,
+      description: event.description ?? "",
+      start: localInput(event.startTime),
+      end: localInput(event.endTime),
+      color: event.color,
+      category: event.category ?? emptyDraft.category,
+      tags: event.tags ?? [],
+    } : day ? { ...emptyDraft, start: day + "T09:00", end: day + "T10:00" } : emptyDraft)
+    setIsDialogOpen(true)
+  }
+
+  React.useImperativeHandle(calendarRef, () => ({
+    openExact: (day: string) => openEditor(undefined, day),
+    showDay: (day: string) => {
+      setCurrentDate(new Date(day + "T12:00"))
+      setView("day")
+    },
+  }))
 
   const [searchQuery, setSearchQuery] = useState("")
   const [selectedColors, setSelectedColors] = useState<string[]>([])
@@ -145,80 +192,67 @@ export function EventManager({
     setSearchQuery("")
   }
 
-  const handleCreateEvent = useCallback(() => {
-    if (!newEvent.title || !newEvent.startTime || !newEvent.endTime) return
-
-    const event: Event = {
-      id: Math.random().toString(36).substr(2, 9),
-      title: newEvent.title,
-      description: newEvent.description,
-      startTime: newEvent.startTime,
-      endTime: newEvent.endTime,
-      color: newEvent.color || defaultColor,
-      category: newEvent.category,
-      attendees: newEvent.attendees,
-      tags: newEvent.tags || [],
-    }
-
-    onEventCreate?.(event)
-    setIsDialogOpen(false)
-    setIsCreating(false)
-    setNewEvent({
-      title: "",
-      description: "",
-      color: defaultColor,
-      category: defaultCategory,
-      tags: [],
-    })
-  }, [newEvent, defaultColor, defaultCategory, onEventCreate])
-
-  const handleUpdateEvent = useCallback(() => {
-    if (!selectedEvent) return
-
-    onEventUpdate?.(selectedEvent.id, selectedEvent)
-    setIsDialogOpen(false)
-    setSelectedEvent(null)
-  }, [selectedEvent, onEventUpdate])
-
-  const handleDeleteEvent = useCallback(
-    (id: string) => {
-      onEventDelete?.(id)
+  async function submit(remove = false) {
+    if (saving) return
+    setFormError("")
+    setSaving(true)
+    try {
+      if (remove) {
+        if (!selectedEvent || selectedEvent.readOnly || !onEventDelete) return
+        if (selectedEvent.series && !confirmSeries) {
+          setConfirmSeries(true)
+          return
+        }
+        await onEventDelete(selectedEvent.series?.masterId ?? selectedEvent.id, !!selectedEvent.series)
+      } else {
+        if (!canEdit) return
+        const title = draft.title.trim()
+        if (!title) throw new Error("Enter an event title.")
+        if (!draft.start || !draft.end) throw new Error("Choose a start and end time.")
+        // An untouched Google event can have sub-minute precision or a
+        // second 1 AM during a fall-back. Preserve its original instant.
+        const startTime = selectedEvent && localInput(selectedEvent.startTime) === draft.start
+          ? selectedEvent.startTime : new Date(draft.start)
+        const endTime = selectedEvent && localInput(selectedEvent.endTime) === draft.end
+          ? selectedEvent.endTime : new Date(draft.end)
+        if (!Number.isFinite(startTime.getTime()) || !Number.isFinite(endTime.getTime()) ||
+          localInput(startTime) !== draft.start || localInput(endTime) !== draft.end) {
+          throw new Error("Choose valid times in your local time zone.")
+        }
+        if (endTime <= startTime) throw new Error("End time must be after start time.")
+        const event = {
+          title, startTime, endTime, description: draft.description,
+          color: draft.color, category: draft.category, tags: draft.tags,
+        }
+        if (selectedEvent) await onEventUpdate?.(selectedEvent.id, { ...selectedEvent, ...event })
+        else await onEventCreate?.(event)
+        setCurrentDate(startTime)
+      }
       setIsDialogOpen(false)
-      setSelectedEvent(null)
-    },
-    [onEventDelete],
-  )
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Could not save this change. Try again.")
+    } finally {
+      setSaving(false)
+    }
+  }
 
-  const handleDragStart = useCallback((event: Event) => {
-    setDraggedEvent(event)
-  }, [])
+  function handleDragStart(event: Event) {
+    if (event.editable && onEventUpdate) setDraggedEvent(event)
+  }
 
-  const handleDragEnd = useCallback(() => {
+  function handleDragEnd() {
     setDraggedEvent(null)
-  }, [])
+  }
 
-  const handleDrop = useCallback(
-    (date: Date, hour?: number) => {
-      if (!draggedEvent) return
-
-      const duration = draggedEvent.endTime.getTime() - draggedEvent.startTime.getTime()
-      const newStartTime = new Date(date)
-      if (hour !== undefined) {
-        newStartTime.setHours(hour, 0, 0, 0)
-      }
-      const newEndTime = new Date(newStartTime.getTime() + duration)
-
-      const updatedEvent = {
-        ...draggedEvent,
-        startTime: newStartTime,
-        endTime: newEndTime,
-      }
-
-      onEventUpdate?.(draggedEvent.id, updatedEvent)
-      setDraggedEvent(null)
-    },
-    [draggedEvent, onEventUpdate],
-  )
+  function handleDrop(date: Date, hour?: number) {
+    if (!draggedEvent?.editable || !onEventUpdate) return
+    const duration = draggedEvent.endTime.getTime() - draggedEvent.startTime.getTime()
+    const startTime = new Date(date)
+    startTime.setHours(hour ?? draggedEvent.startTime.getHours(), draggedEvent.startTime.getMinutes(), 0, 0)
+    setDraggedEvent(null)
+    if (startTime.getTime() === draggedEvent.startTime.getTime()) return
+    openEditor({ ...draggedEvent, startTime, endTime: new Date(startTime.getTime() + duration) })
+  }
 
   const navigateDate = useCallback(
     (direction: "prev" | "next") => {
@@ -245,24 +279,6 @@ export function EventManager({
     },
     [colors, fallbackColor],
   )
-
-  const toggleTag = (tag: string, isCreating: boolean) => {
-    if (isCreating) {
-      setNewEvent((prev) => ({
-        ...prev,
-        tags: prev.tags?.includes(tag) ? prev.tags.filter((t) => t !== tag) : [...(prev.tags || []), tag],
-      }))
-    } else {
-      setSelectedEvent((prev) =>
-        prev
-          ? {
-              ...prev,
-              tags: prev.tags?.includes(tag) ? prev.tags.filter((t) => t !== tag) : [...(prev.tags || []), tag],
-            }
-          : null,
-      )
-    }
-  }
 
   return (
     <div className={cn("flex flex-col gap-4", className)}>
@@ -379,10 +395,8 @@ export function EventManager({
           </div>
 
           <Button
-            onClick={() => {
-              setIsCreating(true)
-              setIsDialogOpen(true)
-            }}
+            onClick={() => onPlanDay ? onPlanDay(localInput(currentDate).slice(0, 10)) : openEditor()}
+            variant={onPlanDay ? "outline" : "default"}
             className="w-full sm:w-auto"
           >
             <Plus className="mr-2 h-4 w-4" />
@@ -683,12 +697,10 @@ export function EventManager({
       {/* Calendar Views - Pass filteredEvents instead of events */}
       {view === "month" && (
         <MonthView
+          onPlanDay={onPlanDay}
           currentDate={currentDate}
           events={filteredEvents}
-          onEventClick={(event) => {
-            setSelectedEvent(event)
-            setIsDialogOpen(true)
-          }}
+          onEventClick={openEditor}
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
           onDrop={handleDrop}
@@ -700,10 +712,7 @@ export function EventManager({
         <WeekView
           currentDate={currentDate}
           events={filteredEvents}
-          onEventClick={(event) => {
-            setSelectedEvent(event)
-            setIsDialogOpen(true)
-          }}
+          onEventClick={openEditor}
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
           onDrop={handleDrop}
@@ -715,10 +724,7 @@ export function EventManager({
         <DayView
           currentDate={currentDate}
           events={filteredEvents}
-          onEventClick={(event) => {
-            setSelectedEvent(event)
-            setIsDialogOpen(true)
-          }}
+          onEventClick={openEditor}
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
           onDrop={handleDrop}
@@ -729,154 +735,68 @@ export function EventManager({
       {view === "list" && (
         <ListView
           events={filteredEvents}
-          onEventClick={(event) => {
-            setSelectedEvent(event)
-            setIsDialogOpen(true)
-          }}
+          onEventClick={openEditor}
           getColorClasses={getColorClasses}
         />
       )}
 
       {/* Event Dialog */}
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+      <Dialog open={isDialogOpen} onOpenChange={(open) => { if (!saving) setIsDialogOpen(open) }}>
         <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto bg-white">
           <DialogHeader>
-            <DialogTitle>{isCreating ? "Create Event" : "Event Details"}</DialogTitle>
+            <DialogTitle>{isCreating ? "Create Event" : canEdit ? "Edit Event" : "Event Details"}</DialogTitle>
             <DialogDescription>
-              {isCreating ? "Add a new event to your calendar" : "View and edit event details"}
+              {selectedEvent?.series
+                ? `Weekly series · ${selectedEvent.series.count} occurrences · ${selectedEvent.series.timezone}`
+                : canEdit
+                ? `Fixed time · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`
+                : selectedEvent?.readOnly
+                  ? "This time is reserved by a calendar, booking or buffer."
+                  : "Horolog schedules this block. Deleting the task removes all its blocks."}
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4">
+          <fieldset disabled={!canEdit || saving} className="space-y-4 min-w-0">
             <div className="space-y-2">
               <Label htmlFor="title">Title</Label>
-              <Input
-                id="title"
-                value={isCreating ? newEvent.title : selectedEvent?.title || ""}
-                onChange={(e) =>
-                  isCreating
-                    ? setNewEvent((prev) => ({ ...prev, title: e.target.value }))
-                    : setSelectedEvent((prev) => (prev ? { ...prev, title: e.target.value } : null))
-                }
-                placeholder="Event title"
-              />
+              <Input id="title" value={draft.title} maxLength={200} placeholder="Event title"
+                onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
             </div>
-
             <div className="space-y-2">
               <Label htmlFor="description">Description</Label>
-              <Textarea
-                id="description"
-                value={isCreating ? newEvent.description : selectedEvent?.description || ""}
-                onChange={(e) =>
-                  isCreating
-                    ? setNewEvent((prev) => ({
-                        ...prev,
-                        description: e.target.value,
-                      }))
-                    : setSelectedEvent((prev) => (prev ? { ...prev, description: e.target.value } : null))
-                }
-                placeholder="Event description"
-                rows={3}
-              />
+              <Textarea id="description" maxLength={8192} rows={3} value={draft.description} placeholder="Event description"
+                onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
             </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="startTime">Start Time</Label>
-                <Input
-                  id="startTime"
-                  type="datetime-local"
-                  value={
-                    isCreating
-                      ? newEvent.startTime
-                        ? new Date(newEvent.startTime.getTime() - newEvent.startTime.getTimezoneOffset() * 60000)
-                            .toISOString()
-                            .slice(0, 16)
-                        : ""
-                      : selectedEvent?.startTime
-                        ? new Date(
-                            selectedEvent.startTime.getTime() - selectedEvent.startTime.getTimezoneOffset() * 60000,
-                          )
-                            .toISOString()
-                            .slice(0, 16)
-                        : ""
-                  }
-                  onChange={(e) => {
-                    const date = new Date(e.target.value)
-                    isCreating
-                      ? setNewEvent((prev) => ({ ...prev, startTime: date }))
-                      : setSelectedEvent((prev) => (prev ? { ...prev, startTime: date } : null))
-                  }}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="endTime">End Time</Label>
-                <Input
-                  id="endTime"
-                  type="datetime-local"
-                  value={
-                    isCreating
-                      ? newEvent.endTime
-                        ? new Date(newEvent.endTime.getTime() - newEvent.endTime.getTimezoneOffset() * 60000)
-                            .toISOString()
-                            .slice(0, 16)
-                        : ""
-                      : selectedEvent?.endTime
-                        ? new Date(selectedEvent.endTime.getTime() - selectedEvent.endTime.getTimezoneOffset() * 60000)
-                            .toISOString()
-                            .slice(0, 16)
-                        : ""
-                  }
-                  onChange={(e) => {
-                    const date = new Date(e.target.value)
-                    isCreating
-                      ? setNewEvent((prev) => ({ ...prev, endTime: date }))
-                      : setSelectedEvent((prev) => (prev ? { ...prev, endTime: date } : null))
-                  }}
-                />
-              </div>
+            <div className="space-y-2">
+              <Label htmlFor="startTime">Start Time</Label>
+              <Input id="startTime" type="datetime-local" value={draft.start}
+                onChange={(e) => setDraft({ ...draft, start: e.target.value })} />
             </div>
-
+            <div className="space-y-2">
+              <Label htmlFor="endTime">End Time</Label>
+              <Input id="endTime" type="datetime-local" value={draft.end}
+                onChange={(e) => setDraft({ ...draft, end: e.target.value })} />
+            </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="category">Category</Label>
-                <Select
-                  value={isCreating ? newEvent.category : selectedEvent?.category}
-                  onValueChange={(value) =>
-                    isCreating
-                      ? setNewEvent((prev) => ({ ...prev, category: value }))
-                      : setSelectedEvent((prev) => (prev ? { ...prev, category: value } : null))
-                  }
-                >
-                  <SelectTrigger id="category" className="bg-white">
-                    <SelectValue placeholder="Select category" />
-                  </SelectTrigger>
+                <Select disabled={!canEdit || saving} value={draft.category}
+                  onValueChange={(value) => setDraft({ ...draft, category: value })}>
+                  <SelectTrigger id="category" className="bg-white"><SelectValue /></SelectTrigger>
                   <SelectContent className="bg-white z-[999]">
-                    {categories.map((cat) => (
-                      <SelectItem key={cat} value={cat}>
-                        {cat}
-                      </SelectItem>
+                    {categories.filter((cat) => !canEdit || cat !== "External").map((cat) => (
+                      <SelectItem key={cat} value={cat}>{cat}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
-
               <div className="space-y-2">
                 <Label htmlFor="color">Color</Label>
-                <Select
-                  value={isCreating ? newEvent.color : selectedEvent?.color}
-                  onValueChange={(value) =>
-                    isCreating
-                      ? setNewEvent((prev) => ({ ...prev, color: value }))
-                      : setSelectedEvent((prev) => (prev ? { ...prev, color: value } : null))
-                  }
-                >
-                  <SelectTrigger id="color" className="bg-white">
-                    <SelectValue placeholder="Select color" />
-                  </SelectTrigger>
+                <Select disabled={!canEdit || saving} value={draft.color}
+                  onValueChange={(value) => setDraft({ ...draft, color: value })}>
+                  <SelectTrigger id="color" className="bg-white"><SelectValue /></SelectTrigger>
                   <SelectContent className="bg-white z-[999]">
-                    {colors.map((color) => (
+                    {colors.filter((color) => !canEdit || color.value !== "slate").map((color) => (
                       <SelectItem key={color.value} value={color.value}>
                         <div className="flex items-center gap-2">
                           <div className={cn("h-4 w-4 rounded", color.bg)} />
@@ -888,46 +808,43 @@ export function EventManager({
                 </Select>
               </div>
             </div>
-
             <div className="space-y-2">
               <Label>Tags</Label>
               <div className="flex flex-wrap gap-2">
-                {availableTags.map((tag) => {
-                  const isSelected = isCreating ? newEvent.tags?.includes(tag) : selectedEvent?.tags?.includes(tag)
+                {(canEdit ? availableTags : draft.tags).map((tag) => {
+                  const active = draft.tags.includes(tag)
                   return (
-                    <Badge
-                      key={tag}
-                      variant={isSelected ? "default" : "outline"}
-                      className="cursor-pointer transition-all hover:scale-105"
-                      onClick={() => toggleTag(tag, isCreating)}
-                    >
-                      {tag}
-                    </Badge>
+                    <button key={tag} type="button" aria-pressed={active} onClick={() => setDraft({
+                      ...draft,
+                      tags: active ? draft.tags.filter((other) => other !== tag) : [...draft.tags, tag],
+                    })}>
+                      <Badge variant={active ? "default" : "outline"}>{tag}</Badge>
+                    </button>
                   )
                 })}
               </div>
             </div>
-          </div>
-
+          </fieldset>
+          {confirmSeries && selectedEvent?.series && (
+            <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">
+              Delete the entire “{selectedEvent.title}” series? This removes every occurrence, including those on the connected Horolog calendar.
+            </p>
+          )}
+          {formError && <p role="alert" className="text-sm text-danger">{formError}</p>}
           <DialogFooter>
-            {!isCreating && (
-              <Button variant="destructive" onClick={() => selectedEvent && handleDeleteEvent(selectedEvent.id)}>
-                Delete
+            {selectedEvent && !selectedEvent.readOnly && onEventDelete && (
+              <Button disabled={saving} variant="destructive" onClick={() => submit(true)}>
+                {selectedEvent.series ? (confirmSeries ? "Confirm deletion" : "Delete series…") : canEdit ? "Delete" : "Delete task"}
               </Button>
             )}
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsDialogOpen(false)
-                setIsCreating(false)
-                setSelectedEvent(null)
-              }}
-            >
-              Cancel
+            <Button disabled={saving} variant="outline" onClick={() => setIsDialogOpen(false)}>
+              {canEdit || confirmSeries ? "Cancel" : "Close"}
             </Button>
-            <Button onClick={isCreating ? handleCreateEvent : handleUpdateEvent}>
-              {isCreating ? "Create" : "Save"}
-            </Button>
+            {canEdit && (
+              <Button disabled={saving} onClick={() => submit()}>
+                {saving ? "Saving…" : isCreating ? "Create" : "Save"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1002,7 +919,7 @@ function EventCard({
   if (variant === "compact") {
     return (
       <div
-        draggable
+        draggable={!!event.editable}
         onDragStart={() => onDragStart(event)}
         onDragEnd={onDragEnd}
         onClick={() => onEventClick(event)}
@@ -1062,7 +979,7 @@ function EventCard({
   if (variant === "detailed") {
     return (
       <div
-        draggable
+        draggable={!!event.editable}
         onDragStart={() => onDragStart(event)}
         onDragEnd={onDragEnd}
         onClick={() => onEventClick(event)}
@@ -1110,7 +1027,7 @@ function EventCard({
 
   return (
     <div
-      draggable
+      draggable={!!event.editable}
       onDragStart={() => onDragStart(event)}
       onDragEnd={onDragEnd}
       onClick={() => onEventClick(event)}
@@ -1171,6 +1088,7 @@ function EventCard({
 
 // Month View Component
 function MonthView({
+  onPlanDay,
   currentDate,
   events,
   onEventClick,
@@ -1184,6 +1102,7 @@ function MonthView({
   onEventClick: (event: Event) => void
   onDragStart: (event: Event) => void
   onDragEnd: () => void
+  onPlanDay?: (date: string) => void
   onDrop: (date: Date) => void
   getColorClasses: (color: string) => { bg: string; text: string }
 }) {
@@ -1238,14 +1157,17 @@ function MonthView({
               onDragOver={(e) => e.preventDefault()}
               onDrop={() => onDrop(day)}
             >
-              <div
+              <button type="button" disabled={!onPlanDay}
+                aria-label={onPlanDay ? "Plan " + day.toLocaleDateString("en-US", { dateStyle: "long" }) : undefined}
+                onClick={() => onPlanDay?.(localInput(day).slice(0, 10))}
                 className={cn(
                   "mb-1 flex h-5 w-5 items-center justify-center rounded-full text-xs sm:h-6 sm:w-6 sm:text-sm",
+                  onPlanDay && "cursor-pointer hover:ring-2 hover:ring-stone-400",
                   isToday && "bg-primary text-primary-foreground font-semibold",
                 )}
               >
                 {day.getDate()}
-              </div>
+              </button>
               <div className="space-y-1">
                 {dayEvents.slice(0, 3).map((event) => (
                   <EventCard

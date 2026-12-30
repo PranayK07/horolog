@@ -1,7 +1,7 @@
 """Natural language -> a validated scheduling intent.
 
-The one place a language model touches this product. It fills in a form; it
-never picks a time. Whatever it returns is a *request* for time that the placer
+The single-task AI entry point. For multiple goals, use day_ai.
+Whatever it returns is a *request* for time that the placer
 then satisfies or reports as unmet against the real calendar — so a bad
 extraction produces a wrong-looking task, never a phantom event.
 """
@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from horolog.domain.intent import EnergyLevel, IntentKind, Priority
 from horolog.llm import Provider, extract
+from horolog.settings import settings
 
 SYSTEM = """\
 You convert a person's description of work into one scheduling request.
@@ -36,7 +37,12 @@ Rules:
   preference for peak alertness ("when I'm sharpest", "best focus", "deep work").
   Otherwise null - do not guess.
 
-Infer only what the text supports. Use null rather than inventing a constraint.\
+Return a JSON object. Use null for every missing optional constraint, never 0.
+Example for "Read for 30 minutes once":
+{"title":"Read","kind":"task","priority":3,"energy":null,"minutes_per_period":30,
+"period_days":null,"min_chunk_minutes":30,"max_chunk_minutes":30,"max_per_day":null,
+"window_start_min":null,"window_end_min":null,"due_in_days":null}
+Use the requested title and duration. Only repeat work if the user asks.\
 """
 
 
@@ -54,13 +60,13 @@ class IntentDraft(BaseModel):
     priority: Priority
     energy: EnergyLevel | None
     minutes_per_period: int
-    period_days: int | None
+    period_days: int | None = Field(gt=0)
     min_chunk_minutes: int
     max_chunk_minutes: int
-    max_per_day: int | None
+    max_per_day: int | None = Field(gt=0)
     window_start_min: int | None
     window_end_min: int | None
-    due_in_days: int | None
+    due_in_days: int | None = Field(le=36525)
 
     @model_validator(mode="after")
     def _sane(self) -> IntentDraft:
@@ -124,4 +130,6 @@ def to_payload(draft: IntentDraft, now: datetime) -> dict[str, object]:
 
 
 async def capture(text: str, provider: Provider | None = None) -> IntentDraft:
-    return await extract(IntentDraft, SYSTEM, text, provider=provider)
+    today = datetime.now(settings().zone)
+    system = f"{SYSTEM}\nToday is {today:%A, %Y-%m-%d} in {settings().timezone}."
+    return await extract(IntentDraft, system, text, provider=provider)

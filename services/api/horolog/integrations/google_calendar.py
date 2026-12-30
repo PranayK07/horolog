@@ -78,7 +78,10 @@ class GoogleCalendarProvider:
                     response.raise_for_status()
                     body = response.json()
                     for index, item in enumerate(body.get("items", [])):
-                        if item.get("status") == "cancelled":
+                        if item.get("status") == "cancelled" or any(
+                            attendee.get("self") and attendee.get("responseStatus") == "declined"
+                            for attendee in item.get("attendees", [])
+                        ):
                             continue
                         # "transparent" is Google's free/busy marker — the same
                         # signal ICS calls TRANSP:TRANSPARENT, honoured the
@@ -102,6 +105,8 @@ class GoogleCalendarProvider:
                     page_token = body.get("nextPageToken")
                     if not page_token:
                         break
+                if page_token:
+                    raise SyncError("Too many Google events to verify availability in this range.")
         except httpx.HTTPError as exc:
             raise SyncError(f"could not reach Google Calendar: {exc}") from exc
         return out

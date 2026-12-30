@@ -6,8 +6,8 @@ import type { Block, Busy, Priority } from "@/app/lib/api";
 import { PRIORITY_NAME, PRIORITY_TINT, formatDuration, minutesBetween } from "@/app/lib/api";
 import { Clock, Calendar, MoveRight } from "lucide-react";
 
-const DAY_START_H = 7;
-const DAY_END_H = 21;
+const DAY_START_H = 0;
+const DAY_END_H = 24;
 const PX_PER_HOUR = 60;
 const HEIGHT = (DAY_END_H - DAY_START_H) * PX_PER_HOUR;
 
@@ -28,7 +28,7 @@ const FILL: Record<Priority, string> = {
 const PRIORITY_LABEL = PRIORITY_NAME;
 
 function dayKey(iso: string): string {
-  return iso.slice(0, 10);
+  return new Date(iso).toDateString();
 }
 
 function offsetPx(iso: string): number {
@@ -59,7 +59,7 @@ export function Grid({ days, blocks, busy, selected, onSelect }: GridProps) {
     (_, i) => DAY_START_H + i,
   );
   const todayStr = new Date().toDateString();
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayKey = todayStr;
 
   // Ticks once a minute so the "now" line drifts without a full data reload.
   const [now, setNow] = useState(() => new Date());
@@ -122,7 +122,7 @@ export function Grid({ days, blocks, busy, selected, onSelect }: GridProps) {
 
           {/* Grid Columns */}
           {days.map((day) => {
-            const key = day.toISOString().slice(0, 10);
+            const key = day.toDateString();
             const dayBlocks = blocks.filter((b) => dayKey(b.start) === key);
             const dayBusy = busy.filter((b) => dayKey(b.start) === key);
 
@@ -156,10 +156,10 @@ export function Grid({ days, blocks, busy, selected, onSelect }: GridProps) {
                 {/* External Real Meetings (Opaque Sunk Blocks) */}
                 {dayBusy.map((event, i) => {
                   const top = offsetPx(event.start);
-                  const height = Math.max(
+                  const height = Math.min(HEIGHT - top, Math.max(
                     18,
                     (minutesBetween(event.start, event.end) / 60) * PX_PER_HOUR,
-                  );
+                  ));
                   return (
                     <div
                       key={`${event.start}-${i}`}

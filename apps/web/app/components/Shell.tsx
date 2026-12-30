@@ -17,7 +17,8 @@ import {
   Activity,
   Hexagon,
 } from "lucide-react";
-import { CommandBar } from "@/app/components/CommandBar";
+import { api, type EventResult, type Plan } from "@/app/lib/api";
+import { DayPlanner } from "@/app/planner/DayPlanner";
 
 const NAV = [
   { href: "/time", label: "Time", icon: Clock },
@@ -36,12 +37,25 @@ const NAV = [
 export function Shell({
   children,
   onPlanChange,
+  onAddTime,
 }: {
   children: React.ReactNode;
   onPlanChange?: () => void;
+  onAddTime?: () => void;
 }) {
   const pathname = usePathname();
-  const [commandOpen, setCommandOpen] = useState(false);
+  const [quickPlan, setQuickPlan] = useState<Plan | null>(null);
+  const [message, setMessage] = useState("");
+  async function addTime() {
+    if (onAddTime) { onAddTime(); return; }
+    setMessage("Loading schedule…");
+    try {
+      setQuickPlan(await api.plan());
+      setMessage("");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Couldn’t load your schedule.");
+    }
+  }
   const [pulse, setPulse] = useState(false);
   const [live, setLive] = useState(true);
 
@@ -49,12 +63,12 @@ export function Shell({
     function onKey(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key === "k") {
         event.preventDefault();
-        setCommandOpen(true);
+        if (!document.querySelector('[role="dialog"]')) void addTime();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [onAddTime]);
 
   useEffect(() => {
     const stream = new EventSource("/api/stream");
@@ -124,7 +138,7 @@ export function Shell({
         {/* Quick Capture Button (⌘K) */}
         <button
           type="button"
-          onClick={() => setCommandOpen(true)}
+          onClick={() => void addTime()}
           className="group mt-5 flex h-10 items-center justify-between rounded-xl border border-border bg-background px-3 text-[13px] text-muted-foreground transition-all duration-200 hover:bg-secondary hover:text-foreground"
         >
           <span className="flex items-center gap-2 font-medium">
@@ -166,7 +180,7 @@ export function Shell({
           one screen size with no way to open capture at all. */}
       <button
         type="button"
-        onClick={() => setCommandOpen(true)}
+        onClick={() => void addTime()}
         aria-label="Add time"
         className="fixed bottom-20 right-5 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-accent text-on-accent shadow-pop transition-transform active:scale-95 lg:hidden"
       >
@@ -194,11 +208,23 @@ export function Shell({
       </div>
 
       <main id="main" className="flex-1 pb-20 lg:pb-0">{children}</main>
-      <CommandBar 
-        open={commandOpen} 
-        onClose={() => setCommandOpen(false)} 
-        onCaptured={() => setCommandOpen(false)} 
-      />
+      {quickPlan && (
+        <DayPlanner
+          initialDay={quickPlan.origin.slice(0, 10)}
+          plan={quickPlan}
+          onDismiss={() => setQuickPlan(null)}
+          onSaved={async (result: EventResult) => {
+            setMessage(result.message);
+            onPlanChange?.();
+          }}
+        />
+      )}
+      {message && (
+        <div role="status" className="fixed bottom-20 left-1/2 z-40 flex -translate-x-1/2 gap-4 rounded-xl border bg-surface p-4 text-sm shadow-lg">
+          {message}
+          <button type="button" className="underline" onClick={() => setMessage("")}>Dismiss</button>
+        </div>
+      )}
     </div>
   );
 }

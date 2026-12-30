@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field, model_validator
@@ -25,6 +26,8 @@ class BusyInterval(BaseModel):
     start_slot: int = Field(ge=0)
     end_slot: int
     label: str = ""
+    exact_start: datetime | None = Field(default=None, exclude=True)
+    exact_end: datetime | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def _ordered(self) -> BusyInterval:

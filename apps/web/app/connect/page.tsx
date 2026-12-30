@@ -89,6 +89,9 @@ const TRACKER_PROVIDERS: {
 ];
 
 export default function Connect() {
+  const [google, setGoogle] = useState<{
+    enabled: boolean; authorized: boolean; minutes: number; pending: number;
+  } | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [connected, setConnected] = useState<Record<string, boolean>>({});
   const [icsUrl, setIcsUrl] = useState("");
@@ -113,6 +116,9 @@ export default function Connect() {
     }
     try {
       setConnected(await connections.list());
+      const status = await fetch("/api/calendar/google/status", {cache: "no-store"});
+      if (!status.ok) throw new Error("Could not check Google Calendar access.");
+      setGoogle(await status.json());
     } catch (caught) {
       failure ??= caught instanceof Error ? caught.message : "Could not reach the scheduler.";
     }
@@ -149,7 +155,12 @@ export default function Connect() {
       let count = 0;
       let label = "events";
       if (provider === "google") {
-        count = (await sync.google()).events;
+        const report = await sync.google();
+        count = report.events;
+        label = count === 1 ? "primary calendar event" : "primary calendar events";
+        if (report.created !== undefined) {
+          label += `. Horolog calendar changes · ${report.created} added, ${report.moved ?? 0} updated, ${report.removed ?? 0} removed`;
+        }
       } else if (provider === "outlook") {
         count = (await sync.outlook()).events;
       } else if (provider === "linear") {
@@ -174,6 +185,7 @@ export default function Connect() {
       setResult({ ok: true, count, label });
       await load();
     } catch (caught) {
+      await load();
       setResult({ ok: false, message: caught instanceof Error ? caught.message : "Sync failed." });
     } finally {
       setPending(null);
@@ -243,8 +255,9 @@ export default function Connect() {
     setTimeout(() => setCopied(false), 2000);
   }
 
-  const mirrored = plan?.busy.length ?? 0;
+  const mirrored = plan?.busy.filter((e) => e.source !== "fixed").length ?? 0;
   const bySource = (plan?.busy ?? []).reduce<Record<string, number>>((acc, event) => {
+    if (event.source === "fixed") return acc;
     acc[event.source] = (acc[event.source] ?? 0) + 1;
     return acc;
   }, {});
@@ -295,8 +308,8 @@ export default function Connect() {
           <div>
             <h2 className="text-[15px] font-bold text-fg">Connect a calendar</h2>
             <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">
-              OAuth needs your own app credentials — self-hosting means there is no shared client
-              to hand out (see .env.example). The feed and server options below need none.
+              Google reads your primary calendar. When two-way sync is on, Horolog saves
+              your events to a separate calendar called Horolog.
             </p>
           </div>
 
@@ -327,7 +340,7 @@ export default function Connect() {
                       onClick={() => pushCalendar(p.id as "google" | "outlook")}
                       disabled={pending !== null}
                       aria-label={`Push the plan to ${p.label}`}
-                      title={`Push scheduled blocks onto a dedicated "Horolog" calendar on ${p.label} — needs HOROLOG_CALENDAR_WRITEBACK_ENABLED=true`}
+                      title={`Sync scheduled blocks with the Horolog calendar on ${p.label}`}
                       className="flex h-11 w-11 items-center justify-center rounded-xl border border-black/[0.08] bg-white text-fg-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
                     >
                       {pending === `push-${p.id}` ? (
@@ -352,15 +365,22 @@ export default function Connect() {
                 </div>
               );
             })}
-            <p className="text-[12px] leading-relaxed text-fg-subtle">
-              <UploadCloud size={12} className="mb-0.5 mr-1 inline" />
-              Push writes scheduled blocks onto a dedicated &quot;Horolog&quot; calendar as real
-              events — never your primary calendar. Off by default; enable with{" "}
-              <code className="rounded bg-sunk px-1 py-0.5 font-mono">
-                HOROLOG_CALENDAR_WRITEBACK_ENABLED=true
-              </code>{" "}
-              and reconnect the account above once to grant write access.
-            </p>
+            {google && connected.google && (
+              <div className="rounded-xl border border-black/10 bg-sunk p-4 text-[13px] text-fg">
+                <strong>{google.enabled && google.authorized ? "Google two-way sync on" : "Google read-only access"}</strong>
+                <p className="mt-1 text-fg-muted">
+                  {google.enabled && google.authorized
+                    ? `Direct events sync on save. Google changes refresh every ${google.minutes} minutes or when you re-sync.`
+                    : google.enabled ? "Allow Horolog to manage calendars it creates. Your primary calendar stays read-only." : "Writing to Google is disabled."}
+                </p>
+                {google.enabled && google.pending > 0 && <p className="mt-1">{google.pending} pending Google changes</p>}
+                {google.enabled && (
+                  <a className="mt-2 inline-block font-semibold underline" href="/api/auth/google">
+                    {google.authorized ? "Renew Google access" : "Enable Google two-way sync"}
+                  </a>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="border-t border-black/[0.06] pt-5">

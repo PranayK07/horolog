@@ -21,7 +21,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from horolog.db import OAuthTokenRow
+from horolog.db import CalendarGrantRow, OAuthTokenRow
 from horolog.security import seal, unseal
 from horolog.settings import Settings
 
@@ -53,7 +53,7 @@ _TOKEN_URLS = {
 def requested_scope(cfg: Settings, provider: str) -> str:
     if provider == "google":
         read = "https://www.googleapis.com/auth/calendar.readonly"
-        if cfg.calendar_writeback_enabled:
+        if cfg.calendar_writeback_enabled or cfg.google_writeback_enabled:
             return read + " https://www.googleapis.com/auth/calendar.app.created"
         return read
     if provider == "outlook":
@@ -213,6 +213,8 @@ async def save_token(
     elif not refreshing:
         # Do not retain a previous account's refresh token on a fresh login.
         row.refresh_token = None
+    if provider == "google" and (not refreshing or token.get("scope")):
+        await db.merge(CalendarGrantRow(provider=provider, scope=str(token.get("scope") or "")))
     row.expires_at = expires_at
     await db.commit()
 
@@ -221,6 +223,9 @@ async def forget_token(db: AsyncSession, provider: str) -> bool:
     row = await db.get(OAuthTokenRow, provider)
     if row is None:
         return False
+    grant = await db.get(CalendarGrantRow, provider)
+    if grant is not None:
+        await db.delete(grant)
     await db.delete(row)
     await db.commit()
     return True
@@ -262,3 +267,10 @@ async def verify_storage(db: AsyncSession) -> None:
         unseal(row.provider, "access", row.access_token)
         if row.refresh_token:
             unseal(row.provider, "refresh", row.refresh_token)
+
+
+async def google_can_write(db: AsyncSession) -> bool:
+    grant = await db.get(CalendarGrantRow, "google")
+    return bool(
+        grant and "https://www.googleapis.com/auth/calendar.app.created" in grant.scope.split()
+    )

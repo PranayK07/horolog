@@ -71,6 +71,23 @@ class Settings(BaseSettings):
     workday_start_min: int = Field(default=9 * 60, ge=0, le=24 * 60)
     workday_end_min: int = Field(default=17 * 60, ge=0, le=24 * 60)
 
+    # Calendar expansion is independent from the shorter rolling flexible-task solver.
+    calendar_range_days: int | None = Field(default=None, ge=1, le=730)
+    ai_start_min: int | None = Field(default=None, ge=0, lt=1440)
+    ai_end_min: int | None = Field(default=None, gt=0, le=1440)
+
+    @property
+    def calendar_days(self) -> int:
+        return max(self.horizon_days, self.calendar_range_days or 0)
+
+    @property
+    def planner_start_min(self) -> int:
+        return self.workday_start_min if self.ai_start_min is None else self.ai_start_min
+
+    @property
+    def planner_end_min(self) -> int:
+        return self.workday_end_min if self.ai_end_min is None else self.ai_end_min
+
     auto_buffer_enabled: bool = Field(default=False)
     """Hold recovery time after every substantial meeting.
 
@@ -86,6 +103,7 @@ class Settings(BaseSettings):
     the request that syncs them, so there is nothing for a background loop to
     hold onto for those two."""
 
+    google_writeback_enabled: bool = False
     calendar_writeback_enabled: bool = Field(default=False)
     """Push scheduled blocks onto a dedicated "Horolog" calendar on connected
     Google/Outlook accounts, so they show up as real events colleagues can
@@ -93,8 +111,9 @@ class Settings(BaseSettings):
     without being asked is not a default anyone should ship. Also needs the
     connection reconnected once — see CHANGELOG.md 0.2.0."""
 
-    llm_provider: Literal["openai", "anthropic"] = "openai"
-    """`openai` covers every OpenAI-compatible server — Ollama, vLLM, SGLang,
+    llm_provider: Literal["openai", "anthropic", "ollama"] = "openai"
+    """Use `ollama` for the native local API, or `openai` for any compatible server,
+    e.g. Ollama, vLLM, SGLang,
     llama.cpp, OpenAI itself. `anthropic` uses the official Claude SDK, which
     spells structured output differently and needs its own path."""
 

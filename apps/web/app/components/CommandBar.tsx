@@ -16,11 +16,9 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
 const TEMPLATES = [
-  { label: "💻 Deep Work 2h daily", value: "deep work 2 hours every morning" },
-  { label: "🏋️ Gym 1.5h Mon Wed Fri", value: "gym 1.5 hours on Monday, Wednesday, Friday" },
-  { label: "📚 Study Math 3h by Friday", value: "study math 3 hours by Friday" },
-  { label: "🥪 Lunch 1h at 12pm", value: "lunch break 1 hour at 12pm daily" },
-  { label: "🚶 Walk 30m every evening", value: "evening walk 30 minutes every evening" },
+  { label: "Study · 2h", value: "study algorithms for 2 hours" },
+  { label: "Read · 30m", value: "read for 30 minutes" },
+  { label: "Project · 1h", value: "work on my project for 1 hour" },
 ];
 
 export function CommandBar({
@@ -34,6 +32,7 @@ export function CommandBar({
 }) {
   const [input, setInput] = useState("");
   const [provider, setProvider] = useState("default");
+  const [defaultModel, setDefaultModel] = useState("Configured model");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +41,16 @@ export function CommandBar({
     if (open) {
       setError(null);
       setInput("");
+      setProvider("default");
+      setApiKey("");
+      const controller = new AbortController();
+      void api.aiModel(controller.signal)
+        .then((cfg) => {
+          if (cfg?.model && !controller.signal.aborted) {
+            setDefaultModel(cfg.provider === "ollama" ? "Ollama · " + cfg.model : cfg.model);
+          }
+        }).catch(() => {});
+      return () => controller.abort();
     }
   }, [open]);
 
@@ -72,7 +81,8 @@ export function CommandBar({
       onCaptured();
       onClose();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not read that request.");
+      const reason = caught instanceof Error ? caught.message : "Could not read that request.";
+      setError(reason);
     } finally {
       setBusy(false);
     }
@@ -106,7 +116,7 @@ export function CommandBar({
           >
             {/* Modal Header */}
             <div className="flex justify-between items-center px-5 py-3.5 border-b border-black/[0.05]">
-              <span className="text-[13.5px] font-bold text-fg">Add Time via AI Prompt</span>
+              <span className="text-[13.5px] font-bold text-fg">Flexible task</span>
               
               <div className="flex items-center gap-3">
                 {/* Model Selector Dropdown - Solid White bg override to avoid transparency issues */}
@@ -115,7 +125,7 @@ export function CommandBar({
                     <SelectValue placeholder="Select LLM Engine" />
                   </SelectTrigger>
                   <SelectContent className="bg-white border border-black/[0.08] shadow-md z-[99] text-xs">
-                    <SelectItem value="default" className="hover:bg-slate-100 cursor-pointer">Default LLM</SelectItem>
+                    <SelectItem value="default" className="hover:bg-slate-100 cursor-pointer">{defaultModel}</SelectItem>
                     <SelectItem value="openai" className="hover:bg-slate-100 cursor-pointer">OpenAI (GPT-4o)</SelectItem>
                     <SelectItem value="anthropic" className="hover:bg-slate-100 cursor-pointer">Anthropic (Claude 3.5)</SelectItem>
                   </SelectContent>
@@ -150,7 +160,7 @@ export function CommandBar({
                 <div>
                   <span className="text-[12.5px] font-semibold text-danger">{error}</span>
                   <p className="text-[11.5px] text-fg-muted mt-0.5">
-                    State the duration & frequency (e.g. "gym 1 hour three times a week" or "study 2 hours by Friday").
+                    Your prompt is still here. You can edit it and retry.
                   </p>
                 </div>
               </div>
@@ -159,7 +169,7 @@ export function CommandBar({
             {/* Input prompt text area */}
             <div className="px-5 pt-4 pb-2">
               <Textarea
-                placeholder="e.g., 'deep work 2 hours every morning' or 'sync meetings, 1 hour by Friday'..."
+                placeholder="Write a project report for 45 minutes"
                 value={input}
                 onChange={handleInputChange}
                 disabled={busy}
@@ -194,7 +204,7 @@ export function CommandBar({
             <div className="flex justify-between items-center px-5 py-3.5 border-t border-black/[0.05] bg-stone-50/50">
               <div className="flex items-center gap-1 text-[11px] font-medium text-slate-400">
                 <Sparkles size={12} className="text-slate-300" />
-                <span>Horolog AI engine processes focus blocks automatically.</span>
+                <span>Use Plan with AI for times and repeats.</span>
               </div>
 
               <div className="flex gap-2">
